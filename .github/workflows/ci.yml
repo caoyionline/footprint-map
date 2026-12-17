@@ -1,0 +1,96 @@
+name: build-unsigned-ipa
+
+# 零成本云构建：不需要 Apple Developer Program，不需要任何签名密钥。
+# 触发：手动点击 Actions → build-unsigned-ipa → Run workflow；或 push 到 main/master。
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, master]
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+
+      # 仓库里只有 Dart 源码 + 手写配置，缺 iOS 原生壳（Runner.xcodeproj / AppDelegate 等）。
+      # 在临时目录生成一份干净的原生壳，再把 ios/ 整体替换，最后恢复我们手写的
+      # Podfile 与 Info.plist（含 iOS 13 目标版本、相册/相机/定位权限文案）。
+      # 全程不碰 lib/ 与 pubspec.yaml。
+      - name: Generate native iOS shell
+        run: |
+          flutter create --platforms=ios --org com.rhea --project-name footprint_map /tmp/footprint_shell
+          cp ios/Podfile /tmp/Podfile.custom
+          cp ios/Runner/Info.plist /tmp/Info.plist.custom
+          rm -rf ios
+          cp -R /tmp/footprint_shell/ios ./ios
+          cp /tmp/Podfile.custom ios/Podfile
+          cp /tmp/Info.plist.custom ios/Runner/Info.plist
+
+      # flutter create 生成的 Runner target 默认 iOS 12，低于腾讯地图 SDK 要求的 13。
+      - name: Patch iOS deployment target
+        run: |
+          python3 - <<'PY'
+          import re
+          from pathlib import Path
+          p = Path('ios/Runner.xcodeproj/project.pbxproj')
+          s = p.read_text()
+          s2, n = re.subn(r'IPHONEOS_DEPLOYMENT_TARGET = [0-9.]+;',
+                          'IPHONEOS_DEPLOYMENT_TARGET = 13.0;', s)
+          p.write_text(s2)
+          print(f'patched {n} deployment target entries')
+          PY
+
+      - name: Install pods
+        run: |
+          flutter pub get
+          # Podfile 的 flutter_root 依赖 Generated.xcconfig，缺失时从壳工程补回
+          if [ ! -f ios/Flutter/Generated.xcconfig ] && [ -f /tmp/footprint_shell/ios/Flutter/Generated.xcconfig ]; then
+            cp /tmp/footprint_shell/ios/Flutter/Generated.xcconfig ios/Flutter/Generated.xcconfig
+          fi
+          cd ios && pod install
+
+      # flutter build ipa --no-codesign 只产出 .xcarchive 并跳过 IPA，
+      # 因此改用 build ios --no-codesign 得到 Runner.app，再手工打包未签名 IPA。
+      - name: Verify map key secret
+        env:
+          TMAP_KEY: ${{ secrets.TMAP_KEY }}
+        run: |
+          if [ -z "$TMAP_KEY" ]; then
+            echo "::error::缺少 TMAP_KEY Secret：仓库 Settings → Secrets and variables → Actions 添加后再运行"
+            exit 1
+          fi
+
+      - name: Build unsigned app
+        env:
+          TMAP_KEY: ${{ secrets.TMAP_KEY }}
+        run: flutter build ios --release --no-codesign --dart-define=TMAP_KEY="$TMAP_KEY"
+
+      - name: Package unsigned IPA
+        run: |
+          if [ -d build/ios/iphoneos/Runner.app ]; then
+            APP=build/ios/iphoneos/Runner.app
+          elif [ -d build/ios/Release-iphoneos/Runner.app ]; then
+            APP=build/ios/Release-iphoneos/Runner.app
+          else
+            echo "::error::未找到 Runner.app 构建产物"
+            find build/ios -maxdepth 2 -name '*.app' -print
+            exit 1
+          fi
+          echo "using $APP"
+          mkdir -p build/ios/ipa/Payload
+          cp -R "$APP" build/ios/ipa/Payload/
+          cd build/ios/ipa
+          zip -qr footprint-unsigned.ipa Payload
+          ls -lh footprint-unsigned.ipa
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: footprint-unsigned-ipa
+          path: build/ios/ipa/*.ipa
+          if-no-files-found: error

@@ -1,0 +1,498 @@
+import 'dart:io';
+
+import 'package:file_picker/file_picker.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_tencent_map/flutter_tencent_map.dart';
+import 'package:intl/intl.dart';
+
+import 'config.dart';
+import 'data/db.dart';
+import 'data/photo_store.dart';
+import 'models/visit.dart';
+import 'pages/search_page.dart';
+import 'services/backup.dart';
+import 'services/map_export.dart';
+import 'services/poi_search.dart';
+
+/// 粗判坐标是否在中国大陆范围外，用于默认切换境内/境外坐标模式。
+/// 这只是默认值，用户在打卡页可手动切换。
+bool looksOverseas(double lat, double lng) =>
+    lat < 17 || lat > 54 || lng < 72 || lng > 136;
+
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  await TencentMapInitializer.setAgreePrivacy(true);
+  await TencentMapInitializer.start();
+  runApp(const FootprintApp());
+}
+
+class FootprintApp extends StatelessWidget {
+  const FootprintApp({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return MaterialApp(
+      title: '足迹地图',
+      theme: ThemeData(useMaterial3: true, colorSchemeSeed: Colors.red),
+      home: const MapHomePage(),
+    );
+  }
+}
+
+class MapHomePage extends StatefulWidget {
+  const MapHomePage({super.key});
+
+  @override
+  State<MapHomePage> createState() => _MapHomePageState();
+}
+
+class _MapHomePageState extends State<MapHomePage> {
+  TencentMapController? _controller;
+  List<Visit> _visits = <Visit>[];
+  LatLng? _picked;
+  String? _pickedTitle;
+  LatLng _center = const LatLng(31.2304, 121.4737);
+
+  @override
+  void initState() {
+    super.initState();
+    _reload();
+  }
+
+  Future<void> _reload() async {
+    final list = await VisitDb().all();
+    if (!mounted) return;
+    setState(() => _visits = list);
+  }
+
+  Set<Marker> _markers() {
+    final set = <Marker>{
+      for (final v in _visits)
+        Marker(
+          id: 'v${v.id}',
+          position: LatLng(v.lat, v.lng),
+          infoWindow: InfoWindow(title: v.title, snippet: v.date),
+        ),
+    };
+    if (_picked != null) {
+      set.add(Marker(id: 'picked', position: _picked!));
+    }
+    return set;
+  }
+
+  Future<void> _addVisit() async {
+    final target = _picked ?? _center;
+    final result = await Navigator.of(context).push<bool>(
+      MaterialPageRoute<bool>(
+        builder: (_) => AddVisitPage(
+              lat: target.latitude,
+              lng: target.longitude,
+              initialTitle: _pickedTitle ?? '',
+              initialOverseas: looksOverseas(target.latitude, target.longitude),
+            ),
+      ),
+    );
+    if (result == true) {
+      await _reload();
+      setState(() {
+        _picked = null;
+        _pickedTitle = null;
+      });
+    }
+  }
+
+  Future<void> _openRecords() async {
+    final picked = await Navigator.of(context).push<Visit>(
+      MaterialPageRoute<Visit>(builder: (_) => const RecordsPage()),
+    );
+    if (picked != null) {
+      _controller?.moveCamera(
+        CameraUpdate.newLatLngZoom(LatLng(picked.lat, picked.lng), 15),
+        animated: true,
+      );
+    }
+  }
+
+  Future<void> _exportPng(String label, double zoom) async {
+    final controller = _controller;
+    if (controller == null) return;
+    try {
+      final file = await MapExport(controller: controller, visits: _visits)
+          .exportPng(label, zoom);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('已导出：$label → ${file.path}')),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('导出失败：$e')),
+      );
+    }
+  }
+
+  Future<void> _openSearch() async {
+    final result = await Navigator.of(context).push<PoiResult>(
+      MaterialPageRoute<PoiResult>(
+        builder: (_) => SearchPage(
+              lat: _center.latitude,
+              lng: _center.longitude,
+              overseas: looksOverseas(_center.latitude, _center.longitude),
+            ),
+      ),
+    );
+    if (result == null) return;
+    final target = LatLng(result.lat, result.lng);
+    _controller?.moveCamera(
+      CameraUpdate.newLatLngZoom(target, 16),
+      animated: true,
+    );
+    if (!mounted) return;
+    setState(() {
+      _picked = target;
+      _pickedTitle = result.title;
+      _center = target;
+    });
+  }
+
+  Future<void> _exportBackup() async {
+    try {
+      final file = await BackupService().exportBackup();
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('完整备份已导出：${file.path}')),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('备份失败：$e')),
+      );
+    }
+  }
+
+  Future<void> _restoreBackup() async {
+    try {
+      final result = await FilePicker.platform.pickFiles(
+        type: FileType.custom,
+        allowedExtensions: const <String>['json'],
+      );
+      if (result == null || result.files.single.path == null) return;
+      final file = File(result.files.single.path!);
+      final count = await BackupService().importBackup(file);
+      await _reload();
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('已恢复 $count 条打卡记录')),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('恢复失败：$e')),
+      );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('足迹地图'),
+        actions: [
+          IconButton(
+            tooltip: '地点搜索',
+            onPressed: _openSearch,
+            icon: const Icon(Icons.search),
+          ),
+          IconButton(
+            tooltip: '打卡列表',
+            onPressed: _openRecords,
+            icon: const Icon(Icons.list_alt),
+          ),
+          PopupMenuButton<String>(
+            onSelected: (value) {
+              if (value == 'backup') {
+                _exportBackup();
+              } else if (value == 'restore') {
+                _restoreBackup();
+              } else if (value == 'city') {
+                _exportPng('城市', 13);
+              } else if (value == 'region') {
+                _exportPng('区域', 9);
+              } else if (value == 'country') {
+                _exportPng('全国', 5);
+              }
+            },
+            itemBuilder: (_) => const [
+              PopupMenuItem(value: 'city', child: Text('导出城市地图')),
+              PopupMenuItem(value: 'region', child: Text('导出区域地图')),
+              PopupMenuItem(value: 'country', child: Text('导出全国地图')),
+              PopupMenuItem(value: 'backup', child: Text('导出完整备份')),
+              PopupMenuItem(value: 'restore', child: Text('导入备份恢复')),
+            ],
+          ),
+        ],
+      ),
+      body: TencentMap(
+        apiKey: const TencentMapApiKey(
+          androidKey: appMapKey,
+          iosKey: appMapKey,
+        ),
+        initialCameraPosition: CameraPosition(target: _center, zoom: 12),
+        onMapCreated: (controller) => _controller = controller,
+        onCameraMoveEnd: (position) => _center = position.target,
+        onTap: (latLng) => setState(() {
+              _picked = latLng;
+              _pickedTitle = null;
+            }),
+        markers: _markers(),
+      ),
+      floatingActionButton: FloatingActionButton.extended(
+        onPressed: _addVisit,
+        icon: const Icon(Icons.add_location_alt),
+        label: const Text('打卡'),
+      ),
+    );
+  }
+}
+
+class AddVisitPage extends StatefulWidget {
+  const AddVisitPage({
+    super.key,
+    required this.lat,
+    required this.lng,
+    this.initialTitle = '',
+    this.initialOverseas = false,
+  });
+
+  final double lat;
+  final double lng;
+  final String initialTitle;
+  final bool initialOverseas;
+
+  @override
+  State<AddVisitPage> createState() => _AddVisitPageState();
+}
+
+class _AddVisitPageState extends State<AddVisitPage> {
+  final _title = TextEditingController();
+  final _note = TextEditingController();
+  late final TextEditingController _latCtl;
+  late final TextEditingController _lngCtl;
+  late String _date;
+  late bool _overseas;
+  final List<String> _photos = <String>[];
+
+  @override
+  void initState() {
+    super.initState();
+    _date = DateFormat('yyyy-MM-dd').format(DateTime.now());
+    _title.text = widget.initialTitle;
+    _overseas = widget.initialOverseas;
+    _latCtl = TextEditingController(text: widget.lat.toStringAsFixed(6));
+    _lngCtl = TextEditingController(text: widget.lng.toStringAsFixed(6));
+  }
+
+  @override
+  void dispose() {
+    _title.dispose();
+    _note.dispose();
+    _latCtl.dispose();
+    _lngCtl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _pickDate() async {
+    final initial = DateFormat('yyyy-MM-dd').parse(_date);
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: initial,
+      firstDate: DateTime(2000),
+      lastDate: DateTime.now(),
+    );
+    if (picked != null) {
+      setState(() => _date = DateFormat('yyyy-MM-dd').format(picked));
+    }
+  }
+
+  Future<void> _pickPhotos() async {
+    final paths = await PhotoStore().pickAndSave();
+    if (paths.isNotEmpty && mounted) setState(() => _photos.addAll(paths));
+  }
+
+  Future<void> _save() async {
+    final title = _title.text.trim();
+    if (title.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('请填写地点名称')),
+      );
+      return;
+    }
+    double lat = widget.lat;
+    double lng = widget.lng;
+    if (_overseas) {
+      final parsedLat = double.tryParse(_latCtl.text.trim());
+      final parsedLng = double.tryParse(_lngCtl.text.trim());
+      if (parsedLat == null || parsedLng == null) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('经纬度格式不正确')),
+        );
+        return;
+      }
+      lat = parsedLat;
+      lng = parsedLng;
+    }
+    await VisitDb().insert(Visit(
+      title: title,
+      date: _date,
+      note: _note.text.trim(),
+      lat: lat,
+      lng: lng,
+      coordSystem: _overseas ? 'wgs84' : 'gcj02',
+      photos: _photos,
+    ));
+    if (!mounted) return;
+    Navigator.of(context).pop(true);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('新增打卡')),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            value: _overseas,
+            onChanged: (value) => setState(() => _overseas = value),
+            title: const Text('境外地点'),
+            subtitle: Text(_overseas
+                ? '按 WGS84 记录，可手动修改经纬度'
+                : '按 GCJ-02 记录（中国大陆）'),
+          ),
+          const SizedBox(height: 8),
+          if (_overseas) ...[
+            TextField(
+              controller: _latCtl,
+              keyboardType: const TextInputType.numberWithOptions(decimal: true, signed: true),
+              decoration: const InputDecoration(
+                labelText: '纬度 latitude',
+                border: OutlineInputBorder(),
+              ),
+            ),
+            const SizedBox(height: 8),
+            TextField(
+              controller: _lngCtl,
+              keyboardType: const TextInputType.numberWithOptions(decimal: true, signed: true),
+              decoration: const InputDecoration(
+                labelText: '经度 longitude',
+                border: OutlineInputBorder(),
+              ),
+            ),
+            const SizedBox(height: 8),
+          ] else
+            Text(
+              '坐标：${widget.lat.toStringAsFixed(5)}, ${widget.lng.toStringAsFixed(5)}',
+              style: const TextStyle(color: Colors.grey),
+            ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: _title,
+            decoration: const InputDecoration(labelText: '地点名称', border: OutlineInputBorder()),
+          ),
+          const SizedBox(height: 12),
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('到访日期'),
+            subtitle: Text(_date),
+            trailing: TextButton(onPressed: _pickDate, child: const Text('选择')),
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: _note,
+            maxLines: 4,
+            decoration: const InputDecoration(labelText: '备注', border: OutlineInputBorder()),
+          ),
+          const SizedBox(height: 12),
+          OutlinedButton.icon(
+            onPressed: _pickPhotos,
+            icon: const Icon(Icons.photo_library),
+            label: Text('选择照片（${_photos.length}）'),
+          ),
+          if (_photos.isNotEmpty)
+            SizedBox(
+              height: 72,
+              child: ListView.separated(
+                scrollDirection: Axis.horizontal,
+                itemCount: _photos.length,
+                separatorBuilder: (_, __) => const SizedBox(width: 8),
+                itemBuilder: (_, i) => ClipRRect(
+                  borderRadius: BorderRadius.circular(6),
+                  child: Image.file(File(_photos[i]), width: 72, height: 72, fit: BoxFit.cover),
+                ),
+              ),
+            ),
+          const SizedBox(height: 20),
+          FilledButton(onPressed: _save, child: const Text('保存打卡')),
+        ],
+      ),
+    );
+  }
+}
+
+class RecordsPage extends StatefulWidget {
+  const RecordsPage({super.key});
+
+  @override
+  State<RecordsPage> createState() => _RecordsPageState();
+}
+
+class _RecordsPageState extends State<RecordsPage> {
+  List<Visit> _visits = <Visit>[];
+
+  @override
+  void initState() {
+    super.initState();
+    _reload();
+  }
+
+  Future<void> _reload() async {
+    final list = await VisitDb().all();
+    if (!mounted) return;
+    setState(() => _visits = list);
+  }
+
+  Future<void> _delete(Visit visit) async {
+    await VisitDb().delete(visit.id!);
+    for (final path in visit.photos) {
+      await PhotoStore().remove(path);
+    }
+    await _reload();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('打卡列表')),
+      body: _visits.isEmpty
+          ? const Center(child: Text('还没有打卡记录'))
+          : ListView.builder(
+              itemCount: _visits.length,
+              itemBuilder: (_, i) {
+                final v = _visits[i];
+                return ListTile(
+                  title: Text(v.title),
+                  subtitle: Text(
+                    '${v.date} · ${v.isOverseas ? '境外 · ' : ''}${v.note}',
+                  ),
+                  onTap: () => Navigator.of(context).pop(v),
+                  trailing: IconButton(
+                    icon: const Icon(Icons.delete_outline),
+                    onPressed: () => _delete(v),
+                  ),
+                );
+              },
+            ),
+    );
+  }
+}

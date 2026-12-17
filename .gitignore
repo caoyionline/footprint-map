@@ -1,0 +1,19 @@
+# Flutter
+.dart_tool/
+.flutter-plugins
+.flutter-plugins-dependencies
+.build/
+build/
+*.iml
+.pubspec.lock
+
+# iOS 云端生成物（不提交回仓库）
+ios/Pods/
+ios/Podfile.lock
+ios/Flutter/Generated.xcconfig
+*.xcworkspace
+
+# 本地 Key 配置（切勿提交含真实 Key 的文件）
+.env
+*.env
+config.local.dart

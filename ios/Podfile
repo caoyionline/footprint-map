@@ -35,6 +35,15 @@ target 'Runner' do
 end
 
 post_install do |installer|
+  # 诊断：打印腾讯 SDK 实际安装的 framework 结构，便于定位头文件问题
+  sdk_dir = File.join(__dir__, 'Pods', 'Tencent-MapSDK')
+  if Dir.exist?(sdk_dir)
+    puts '[TmapDiag] Tencent-MapSDK contents:'
+    Dir.glob(File.join(sdk_dir, '*')).each { |p| puts "  #{File.basename(p)}" }
+  else
+    puts "[TmapDiag] SDK dir missing: #{sdk_dir}"
+  end
+
   installer.pods_project.targets.each do |target|
     flutter_additional_ios_build_settings(target)
     target.build_configurations.each do |config|
@@ -43,14 +52,17 @@ post_install do |installer|
       config.build_settings.delete('EXCLUDED_ARCHS[sdk=iphonesimulator*]')
 
       # 腾讯地图 SDK 4.5.6+ 把基础类拆到独立的 QMapFoundationKit.framework，
-      # QMapKit.framework/Headers/QMapKitVersion.h 会 #import <QMapFoundationKit/...>。
-      # 插件兼容层按旧结构编写，CocoaPods 不会自动把基础库 Headers 加进搜索路径，
-      # 导致 "QMapFoundationVersion.h file not found" / "Could not build module QMapKit"。
-      # 这里手动补上两个 framework 的 Headers 目录。
+      # QMapKit.framework/Headers/QMapKitVersion.h 用 #import <QMapFoundationKit/...>。
+      # 这种尖括号引用靠 framework 搜索路径解析（找到 QMapFoundationKit.framework），
+      # CocoaPods 未自动加入，导致 "QMapFoundationVersion.h file not found"。
+      fs = config.build_settings['FRAMEWORK_SEARCH_PATHS'] || ['$(inherited)']
+      fs = [fs] if fs.is_a?(String)
+      fs << '$(PODS_ROOT)/Tencent-MapSDK'
+      config.build_settings['FRAMEWORK_SEARCH_PATHS'] = fs.uniq
+      # 兜底：也把基础库 Headers 的父级加入头文件搜索
       hs = config.build_settings['HEADER_SEARCH_PATHS'] || ['$(inherited)']
       hs = [hs] if hs.is_a?(String)
-      hs << '$(PODS_ROOT)/Tencent-MapSDK/QMapFoundationKit.framework/Headers'
-      hs << '$(PODS_ROOT)/Tencent-MapSDK/QMapKit.framework/Headers'
+      hs << '$(PODS_ROOT)/Tencent-MapSDK'
       config.build_settings['HEADER_SEARCH_PATHS'] = hs.uniq
     end
   end

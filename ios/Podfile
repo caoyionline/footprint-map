@@ -27,9 +27,10 @@ require File.expand_path(
 flutter_ios_podfile_setup
 
 target 'Runner' do
-  use_frameworks!
-  use_modular_headers!
-
+  # 不要启用 use_frameworks! / use_modular_headers!
+  # 腾讯地图 SDK 的 QMapKit.framework 是静态库，启用后 CocoaPods 报
+  # "transitive dependencies that include statically linked binaries"。
+  # Flutter 官方模板默认也不启用这两行，静态库与 Flutter 混编用默认设置即可。
   flutter_install_all_ios_pods File.dirname(File.realpath(__FILE__))
 end
 

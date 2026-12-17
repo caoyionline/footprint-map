@@ -32,6 +32,12 @@ target 'Runner' do
   # "transitive dependencies that include statically linked binaries"。
   # Flutter 官方模板默认也不启用这两行，静态库与 Flutter 混编用默认设置即可。
   flutter_install_all_ios_pods File.dirname(File.realpath(__FILE__))
+
+  # 腾讯地图 SDK 4.5.6+ 将基础库拆为独立的 QMapFoundationKit.framework。
+  # 插件 flutter_tencent_map 1.0.1 的 podspec 只依赖 Tencent-MapSDK，
+  # 新版 CocoaPods 不再默认带入基础库，导致 QMapKitVersion.h 找不到
+  # <QMapFoundationKit/QMapFoundationVersion.h>。显式声明基础库 pod 修复。
+  pod 'Tencent-MapFoundation'
 end
 
 post_install do |installer|

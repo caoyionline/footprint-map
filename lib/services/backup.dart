@@ -20,7 +20,7 @@ class BackupService {
         if (await file.exists()) {
           files.add(<String, dynamic>{
             'name': p.basename(path),
-            'base64': base64Encode(await file.readBytes()),
+            'base64': base64Encode(await file.readAsBytes()),
           });
         }
       }

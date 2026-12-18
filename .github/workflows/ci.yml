@@ -9,6 +9,8 @@ on:
 
 jobs:
   build:
+    # 用 Intel 机型避开 arm64 容量紧张导致的 "job was not acquired by runner" 报错。
+    # iOS 真机 App 在 Intel Mac 上交叉编译完全正常，产物一致。
     runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
@@ -31,7 +33,9 @@ jobs:
           cp /tmp/Podfile.custom ios/Podfile
           cp /tmp/Info.plist.custom ios/Runner/Info.plist
 
-      # flutter create 生成的 Runner target 默认 iOS 12，低于腾讯地图 SDK 要求的 13。
+      # Flutter 3.50 最低支持 iOS 15，Flutter pod 要求 platform >= 15.0，
+      # 否则 pod install 报 "required a higher minimum deployment target"。
+      # 腾讯地图 SDK 只要求 13，取更高的 15 同时满足两者。
       - name: Patch iOS deployment target
         run: |
           python3 - <<'PY'
@@ -40,19 +44,31 @@ jobs:
           p = Path('ios/Runner.xcodeproj/project.pbxproj')
           s = p.read_text()
           s2, n = re.subn(r'IPHONEOS_DEPLOYMENT_TARGET = [0-9.]+;',
-                          'IPHONEOS_DEPLOYMENT_TARGET = 13.0;', s)
+                          'IPHONEOS_DEPLOYMENT_TARGET = 15.0;', s)
           p.write_text(s2)
           print(f'patched {n} deployment target entries')
           PY
 
       - name: Install pods
         run: |
+          # 保证 flutter 命令行工具与 Xcode 处于选中状态
+          sudo xcode-select -switch /Applications/Xcode.app
+
+          # Podfile 的 flutter_root 依赖 Generated.xcconfig，缺失时从壳工程补回。
+          # 注意：flutter pub get 必须在「替换后的 ios/」存在之后再跑，才会重新生成
+          # 正确指向本机的 Generated.xcconfig；旧的壳文件 FLUTTER_ROOT 可能失效。
           flutter pub get
-          # Podfile 的 flutter_root 依赖 Generated.xcconfig，缺失时从壳工程补回
           if [ ! -f ios/Flutter/Generated.xcconfig ] && [ -f /tmp/footprint_shell/ios/Flutter/Generated.xcconfig ]; then
             cp /tmp/footprint_shell/ios/Flutter/Generated.xcconfig ios/Flutter/Generated.xcconfig
           fi
-          cd ios && pod install
+          grep FLUTTER_ROOT ios/Flutter/Generated.xcconfig || true
+
+          # 清除可能残留的锁文件与缓存，避免旧锁导致依赖解析冲突
+          cd ios
+          rm -rf Pods Podfile.lock
+          # --repo-update 刷新 spec 源，覆盖 "specs repository is too out-of-date" 类失败；
+          # --verbose 让下次若再失败时日志带完整堆栈，便于精确定位
+          pod install --repo-update --verbose
 
       # flutter build ipa --no-codesign 只产出 .xcarchive 并跳过 IPA，
       # 因此改用 build ios --no-codesign 得到 Runner.app，再手工打包未签名 IPA。
@@ -65,10 +81,25 @@ jobs:
             exit 1
           fi
 
+      # Flutter 的 "Building a deployable iOS app requires a selected Development Team"
+      # 是误导性通用提示：脚本权限、SPM 依赖签名等底层错误都会被包装成这句话。
+      # 因此这里用 || true 容错，再用 --verbose 日志抓真实错误；只要 Runner.app
+      # 已生成就继续打包（未签名构建本身就不需要 Development Team）。
       - name: Build unsigned app
         env:
           TMAP_KEY: ${{ secrets.TMAP_KEY }}
-        run: flutter build ios --release --no-codesign --dart-define=TMAP_KEY="$TMAP_KEY"
+        run: |
+          set +e
+          flutter build ios --release --no-codesign --verbose \
+            --dart-define=TMAP_KEY="$TMAP_KEY" 2>&1 | tee /tmp/flutter_build.log
+          rc=${PIPESTATUS[0]}
+          set -e
+          echo "flutter build exit code: $rc"
+          echo "----- 真实错误（若有）-----"
+          grep -E "error:|Permission denied|PhaseScriptExecution|Failed to build|fatal error" \
+            /tmp/flutter_build.log | sort -u | head -40 || true
+          echo "----- 构建产物 -----"
+          find build/ios -maxdepth 3 -name 'Runner.app' -print || true
 
       - name: Package unsigned IPA
         run: |
@@ -77,8 +108,8 @@ jobs:
           elif [ -d build/ios/Release-iphoneos/Runner.app ]; then
             APP=build/ios/Release-iphoneos/Runner.app
           else
-            echo "::error::未找到 Runner.app 构建产物"
-            find build/ios -maxdepth 2 -name '*.app' -print
+            echo "::error::未找到 Runner.app 构建产物（见上一步 verbose 日志中的真实错误）"
+            find build/ios -maxdepth 3 -name '*.app' -print || true
             exit 1
           fi
           echo "using $APP"

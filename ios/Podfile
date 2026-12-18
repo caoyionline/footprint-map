@@ -41,13 +41,15 @@ target 'Runner' do
 end
 
 post_install do |installer|
-  # 诊断：打印腾讯 SDK 实际安装的 framework 结构，便于定位头文件问题
-  sdk_dir = File.join(__dir__, 'Pods', 'Tencent-MapSDK')
-  if Dir.exist?(sdk_dir)
-    puts '[TmapDiag] Tencent-MapSDK contents:'
-    Dir.glob(File.join(sdk_dir, '*')).each { |p| puts "  #{File.basename(p)}" }
-  else
-    puts "[TmapDiag] SDK dir missing: #{sdk_dir}"
+  # 诊断：同时打印两个腾讯 pod 的 framework 结构，确认 QMapFoundationKit.framework 已安装
+  ['Tencent-MapSDK', 'Tencent-MapFoundation'].each do |pod|
+    dir = File.join(__dir__, 'Pods', pod)
+    if Dir.exist?(dir)
+      items = Dir.glob(File.join(dir, '*')).map { |p| File.basename(p) }.join(', ')
+      puts "[TmapDiag] #{pod} contents: #{items}"
+    else
+      puts "[TmapDiag] #{pod} dir MISSING: #{dir}"
+    end
   end
 
   installer.pods_project.targets.each do |target|
@@ -57,19 +59,23 @@ post_install do |installer|
       # 腾讯地图 SDK 6.x 为 fat binary，移除官方 podspec 带来的模拟器 arm64 排除
       config.build_settings.delete('EXCLUDED_ARCHS[sdk=iphonesimulator*]')
 
-      # 腾讯地图 SDK 4.5.6+ 把基础类拆到独立的 QMapFoundationKit.framework，
-      # QMapKit.framework/Headers/QMapKitVersion.h 用 #import <QMapFoundationKit/...>。
-      # 这种尖括号引用靠 framework 搜索路径解析（找到 QMapFoundationKit.framework），
-      # CocoaPods 未自动加入，导致 "QMapFoundationVersion.h file not found"。
-      fs = config.build_settings['FRAMEWORK_SEARCH_PATHS'] || ['$(inherited)']
-      fs = [fs] if fs.is_a?(String)
-      fs << '$(PODS_ROOT)/Tencent-MapSDK'
-      config.build_settings['FRAMEWORK_SEARCH_PATHS'] = fs.uniq
-      # 兜底：也把基础库 Headers 的父级加入头文件搜索
-      hs = config.build_settings['HEADER_SEARCH_PATHS'] || ['$(inherited)']
-      hs = [hs] if hs.is_a?(String)
-      hs << '$(PODS_ROOT)/Tencent-MapSDK'
-      config.build_settings['HEADER_SEARCH_PATHS'] = hs.uniq
+      # QMapKitVersion.h 使用 #import <QMapFoundationKit/QMapFoundationVersion.h>。
+      # flutter_tencent_map 的 podspec 只依赖 Tencent-MapSDK，编译插件时 CocoaPods
+      # 不会带上 Tencent-MapFoundation 的搜索路径，必须在这里把两个 framework 的
+      # 父目录都补齐，并把 Foundation 的 Headers 作为头文件搜索兜底。
+      ['FRAMEWORK_SEARCH_PATHS', 'HEADER_SEARCH_PATHS'].each do |key|
+        raw = config.build_settings[key]
+        arr = case raw
+              when String then [raw]
+              when Array  then raw.dup
+              else ['$(inherited)']
+              end
+        arr << '$(inherited)' unless arr.include?('$(inherited)')
+        arr << '$(PODS_ROOT)/Tencent-MapSDK'
+        arr << '$(PODS_ROOT)/Tencent-MapFoundation'
+        arr << '$(PODS_ROOT)/Tencent-MapFoundation/QMapFoundationKit.framework/Headers'
+        config.build_settings[key] = arr.uniq
+      end
     end
   end
 end

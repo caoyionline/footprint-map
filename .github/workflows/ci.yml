@@ -82,9 +82,9 @@ jobs:
           fi
 
       # Flutter 的 "Building a deployable iOS app requires a selected Development Team"
-      # 是误导性通用提示：脚本权限、SPM 依赖签名等底层错误都会被包装成这句话。
-      # 因此这里用 || true 容错，再用 --verbose 日志抓真实错误；只要 Runner.app
-      # 已生成就继续打包（未签名构建本身就不需要 Development Team）。
+      # 是误导性通用提示：Dart 编译错误、脚本权限等底层问题都会被包装成这句话。
+      # 用 --verbose 留全量日志并 grep 出真实错误；严格按退出码判定成败，
+      # 避免编译失败时仍打出只有 bundle 资源的空壳 IPA。
       - name: Build unsigned app
         env:
           TMAP_KEY: ${{ secrets.TMAP_KEY }}
@@ -95,11 +95,13 @@ jobs:
           rc=${PIPESTATUS[0]}
           set -e
           echo "flutter build exit code: $rc"
-          echo "----- 真实错误（若有）-----"
-          grep -E "error:|Permission denied|PhaseScriptExecution|Failed to build|fatal error" \
-            /tmp/flutter_build.log | sort -u | head -40 || true
-          echo "----- 构建产物 -----"
-          find build/ios -maxdepth 3 -name 'Runner.app' -print || true
+          if [ "$rc" -ne 0 ]; then
+            echo "----- 真实错误（若有）-----"
+            grep -E "error:|Error:|Permission denied|PhaseScriptExecution|Failed to build|fatal error|Target .* failed" \
+              /tmp/flutter_build.log | sort -u | head -40 || true
+            echo "::error::flutter build 失败，见上方真实错误"
+            exit 1
+          fi
 
       - name: Package unsigned IPA
         run: |
@@ -108,8 +110,15 @@ jobs:
           elif [ -d build/ios/Release-iphoneos/Runner.app ]; then
             APP=build/ios/Release-iphoneos/Runner.app
           else
-            echo "::error::未找到 Runner.app 构建产物（见上一步 verbose 日志中的真实错误）"
+            echo "::error::未找到 Runner.app 构建产物"
             find build/ios -maxdepth 3 -name '*.app' -print || true
+            exit 1
+          fi
+          # 完整性校验：空壳 app 只有 bundle 资源，缺主可执行文件与 Flutter 引擎。
+          # 少了这些产物即使 zip 成功也无法安装，必须在此拦截。
+          if [ ! -f "$APP/Runner" ]; then
+            echo "::error::Runner.app 缺少主可执行文件 $APP/Runner，疑似空壳包"
+            ls -la "$APP" || true
             exit 1
           fi
           echo "using $APP"
@@ -118,6 +127,8 @@ jobs:
           cd build/ios/ipa
           zip -qr footprint-unsigned.ipa Payload
           ls -lh footprint-unsigned.ipa
+          echo "----- IPA 关键组件校验 -----"
+          unzip -l footprint-unsigned.ipa | grep -E "Runner$|Info.plist|Flutter$|App$|QMapKit$|QMapFoundationKit$" || true
 
       - name: Upload IPA artifact
         uses: actions/upload-artifact@v4

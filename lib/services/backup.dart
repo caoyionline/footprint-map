@@ -82,6 +82,9 @@ class BackupService {
             lng: base.lng,
             coordSystem: base.coordSystem,
             photos: <String>[...kept, ...restoredPaths],
+            category: base.category,
+            city: base.city,
+            nation: base.nation,
           ));
       count++;
     }

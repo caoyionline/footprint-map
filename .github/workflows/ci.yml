@@ -104,7 +104,11 @@ jobs:
           fi
 
       - name: Package unsigned IPA
+        id: package
         run: |
+          # 版本号取自 pubspec.yaml，产物与 artifact 都带版本号，避免分不清第几版。
+          VERSION=$(grep '^version:' pubspec.yaml | sed 's/version:[[:space:]]*//' | cut -d+ -f1)
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           if [ -d build/ios/iphoneos/Runner.app ]; then
             APP=build/ios/iphoneos/Runner.app
           elif [ -d build/ios/Release-iphoneos/Runner.app ]; then
@@ -125,14 +129,15 @@ jobs:
           mkdir -p build/ios/ipa/Payload
           cp -R "$APP" build/ios/ipa/Payload/
           cd build/ios/ipa
-          zip -qr footprint-unsigned.ipa Payload
-          ls -lh footprint-unsigned.ipa
+          IPA="footprint-$VERSION-unsigned.ipa"
+          zip -qr "$IPA" Payload
+          ls -lh "$IPA"
           echo "----- IPA 关键组件校验 -----"
-          unzip -l footprint-unsigned.ipa | grep -E "Runner$|Info.plist|Flutter$|App$|QMapKit$|QMapFoundationKit$" || true
+          unzip -l "$IPA" | grep -E "Runner$|Info.plist|Flutter$|App$|QMapKit$|QMapFoundationKit$" || true
 
       - name: Upload IPA artifact
         uses: actions/upload-artifact@v4
         with:
-          name: footprint-unsigned-ipa
+          name: footprint-${{ steps.package.outputs.version }}-unsigned-ipa
           path: build/ios/ipa/*.ipa
           if-no-files-found: error

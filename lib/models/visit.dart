@@ -1,11 +1,12 @@
-///足迹地点分类：景点 / 酒店 / 饭店 / 机场 / 火车站。
+///足迹地点分类：景点 / 酒店 / 饭店 / 机场 / 火车站 / 学校。
 ///以字符串持久化，兼容旧数据（默认 scenic）。
 enum PlaceCategory {
   scenic('scenic', '景点'),
   hotel('hotel', '酒店'),
   restaurant('restaurant', '饭店'),
   airport('airport', '机场'),
-  station('station', '火车站');
+  station('station', '火车站'),
+  school('school', '学校');
 
   const PlaceCategory(this.key, this.label);
 

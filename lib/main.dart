@@ -591,6 +591,13 @@ class _AddVisitPageState extends State<AddVisitPage> {
             icon: const Icon(Icons.photo_library),
             label: Text('选择照片（${_photos.length}）'),
           ),
+          const Padding(
+            padding: EdgeInsets.only(top: 6),
+            child: Text(
+              '照片会自动压缩：最长边 1280px，单张不超过 100 KB',
+              style: TextStyle(color: Colors.grey, fontSize: 12),
+            ),
+          ),
           if (_photos.isNotEmpty)
             SizedBox(
               height: 72,

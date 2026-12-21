@@ -32,6 +32,9 @@ jobs:
           cp -R /tmp/footprint_shell/ios ./ios
           cp /tmp/Podfile.custom ios/Podfile
           cp /tmp/Info.plist.custom ios/Runner/Info.plist
+          # 替换 flutter create 生成的默认图标为仓库里的自绘 AppIcon（文件名与 Contents.json 一一对应）。
+          mkdir -p ios/Runner/Assets.xcassets/AppIcon.appiconset
+          cp assets/app_icon/ios/*.png ios/Runner/Assets.xcassets/AppIcon.appiconset/
 
       # Flutter 3.50 最低支持 iOS 15，Flutter pod 要求 platform >= 15.0，
       # 否则 pod install 报 "required a higher minimum deployment target"。

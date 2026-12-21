@@ -93,14 +93,14 @@ class MapExport {
         fontSize: 54,
         fontWeight: ui.FontWeight.w700,
       ),
-    )..pushStyle(const ui.TextStyle(color: ui.Color(0xFF222222)));
+    )..pushStyle(ui.TextStyle(color: ui.Color(0xFF222222)));
     titlePainter.addText('足迹地图 · $label');
     final titlePara = titlePainter.build()..layout(ui.ParagraphConstraints(width: outW));
     canvas.drawParagraph(titlePara, ui.Offset(0, 34));
 
     final subPainter = ui.ParagraphBuilder(
       ui.ParagraphStyle(textAlign: ui.TextAlign.center, fontSize: 42),
-    )..pushStyle(const ui.TextStyle(color: ui.Color(0xFFE53935)));
+    )..pushStyle(ui.TextStyle(color: ui.Color(0xFFE53935)));
     subPainter.addText('覆盖 ${cov.countries} 个国家 · ${cov.cities} 座城市');
     final subPara = subPainter.build()..layout(ui.ParagraphConstraints(width: outW));
     canvas.drawParagraph(subPara, ui.Offset(0, 96));
@@ -123,7 +123,7 @@ class MapExport {
     // 底部留白（拍立得下沿）+ 日期
     final footPainter = ui.ParagraphBuilder(
       ui.ParagraphStyle(textAlign: ui.TextAlign.center, fontSize: 32),
-    )..pushStyle(const ui.TextStyle(color: ui.Color(0xFF9E9E9E)));
+    )..pushStyle(ui.TextStyle(color: ui.Color(0xFF9E9E9E)));
     footPainter.addText('用脚步丈量世界 · ${DateTime.now().toString().substring(0, 10)}');
     final footPara = footPainter.build()..layout(ui.ParagraphConstraints(width: outW));
     canvas.drawParagraph(footPara, ui.Offset(0, headerH + pad * 2 + mh + 40));

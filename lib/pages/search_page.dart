@@ -23,8 +23,20 @@ class _SearchPageState extends State<SearchPage> {
   List<PoiResult> _results = <PoiResult>[];
   bool _loading = false;
   String? _error;
+  // 境内走腾讯全国 POI 搜索；境外接口不覆盖，走手动坐标。默认跟随进入时的位置判断。
+  late bool _overseas;
+
+  @override
+  void initState() {
+    super.initState();
+    _overseas = widget.overseas;
+  }
 
   Future<void> _doSearch() async {
+    if (_overseas) {
+      setState(() => _error = '境外地点请用下方「手动输入坐标」添加足迹');
+      return;
+    }
     final text = _keyword.text.trim();
     if (text.isEmpty) return;
     setState(() {
@@ -39,16 +51,11 @@ class _SearchPageState extends State<SearchPage> {
       );
       if (!mounted) return;
       setState(() => _results = list);
-      if (list.isEmpty && widget.overseas) {
-        setState(() => _error = '境外地点搜索需开通腾讯海外服务，可用下方「手动输入坐标」打卡');
-      }
     } catch (e) {
       if (!mounted) return;
       setState(() {
         _results = <PoiResult>[];
-        _error = widget.overseas
-            ? '境外地点搜索需开通腾讯海外服务，请用「手动输入坐标」打卡'
-            : e.toString().replaceFirst('StateError: ', '');
+        _error = e.toString().replaceFirst('StateError: ', '');
       });
     } finally {
       if (mounted) setState(() => _loading = false);
@@ -142,7 +149,7 @@ class _SearchPageState extends State<SearchPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: Text(widget.overseas ? '添加境外地点' : '地点搜索')),
+      appBar: AppBar(title: const Text('搜索地点')),
       body: Column(
         children: [
           Padding(
@@ -150,30 +157,46 @@ class _SearchPageState extends State<SearchPage> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Row(
-                  children: [
-                    Expanded(
-                      child: TextField(
-                        controller: _keyword,
-                        decoration: const InputDecoration(
-                          labelText: '关键词',
-                          border: OutlineInputBorder(),
-                        ),
-                        onSubmitted: (_) => _doSearch(),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    FilledButton(
-                      onPressed: _loading ? null : _doSearch,
-                      child: const Text('搜索'),
-                    ),
-                  ],
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  value: _overseas,
+                  onChanged: (value) => setState(() {
+                    _overseas = value;
+                    _results = <PoiResult>[];
+                    _error = null;
+                  }),
+                  title: const Text('境外地点'),
+                  subtitle: Text(_overseas
+                      ? '境外用下方「手动输入坐标」添加足迹'
+                      : '境内可在全国范围搜索地点'),
                 ),
                 const SizedBox(height: 8),
+                if (!_overseas) ...[
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: _keyword,
+                          decoration: const InputDecoration(
+                            labelText: '关键词（可带城市名，如 温州博物馆）',
+                            border: OutlineInputBorder(),
+                          ),
+                          onSubmitted: (_) => _doSearch(),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      FilledButton(
+                        onPressed: _loading ? null : _doSearch,
+                        child: const Text('搜索'),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                ],
                 OutlinedButton.icon(
                   onPressed: _manualInput,
                   icon: const Icon(Icons.edit_location_alt_outlined),
-                  label: const Text('手动输入坐标（境外可用）'),
+                  label: Text(_overseas ? '手动输入境外坐标' : '手动输入坐标'),
                 ),
               ],
             ),

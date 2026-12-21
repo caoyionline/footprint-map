@@ -157,7 +157,12 @@ class _MapHomePageState extends State<MapHomePage> {
                     padding: const EdgeInsets.only(bottom: 10),
                     child: ClipRRect(
                       borderRadius: BorderRadius.circular(8),
-                      child: Image.file(file, fit: BoxFit.cover),
+                      child: Image.file(
+                        file,
+                        width: double.infinity,
+                        height: 220,
+                        fit: BoxFit.cover,
+                      ),
                     ),
                   );
                 }),

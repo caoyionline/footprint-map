@@ -208,6 +208,9 @@ class _MapHomePageState extends State<MapHomePage> {
     final picked = await Navigator.of(context).push<Visit>(
       MaterialPageRoute<Visit>(builder: (_) => const RecordsPage()),
     );
+    // 列表页可能删除过足迹，返回后必须重新读取，否则地图 Marker 仍是旧快照。
+    if (!mounted) return;
+    setState(() => _visits = await VisitDb().all());
     if (picked != null) {
       _controller?.moveCamera(
         CameraUpdate.newLatLngZoom(LatLng(picked.lat, picked.lng), 15),
@@ -216,16 +219,16 @@ class _MapHomePageState extends State<MapHomePage> {
     }
   }
 
-  Future<void> _exportPng(String label, double zoom) async {
+  Future<void> _exportPng(String label, String mode) async {
     final controller = _controller;
     if (controller == null) return;
     try {
       final result = await MapExport(controller: controller, visits: _visits)
-          .exportPng(label, zoom);
+          .exportPng(label, mode);
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text(result.savedToGallery
-            ? '已保存到相册：$label（拍立得样式）'
+            ? '已保存到相册：$label地图（3:2）'
             : '图片已存到 App 内：${result.file.path}\n保存到相册失败，请检查相册权限')),
       );
     } catch (e) {
@@ -332,17 +335,17 @@ class _MapHomePageState extends State<MapHomePage> {
               } else if (value == 'restore') {
                 _restoreBackup();
               } else if (value == 'city') {
-                _exportPng('城市', 13);
-              } else if (value == 'region') {
-                _exportPng('区域', 9);
+                _exportPng('城市', 'city');
               } else if (value == 'country') {
-                _exportPng('全国', 5);
+                _exportPng('全国', 'country');
+              } else if (value == 'world') {
+                _exportPng('世界', 'world');
               }
             },
             itemBuilder: (_) => const [
               PopupMenuItem(value: 'city', child: Text('导出城市地图')),
-              PopupMenuItem(value: 'region', child: Text('导出区域地图')),
               PopupMenuItem(value: 'country', child: Text('导出全国地图')),
+              PopupMenuItem(value: 'world', child: Text('导出世界地图')),
               PopupMenuItem(value: 'backup', child: Text('导出完整备份')),
               PopupMenuItem(value: 'restore', child: Text('导入备份恢复')),
             ],
@@ -412,8 +415,7 @@ class AddVisitPage extends StatefulWidget {
 class _AddVisitPageState extends State<AddVisitPage> {
   final _title = TextEditingController();
   final _note = TextEditingController();
-  late final TextEditingController _latCtl;
-  late final TextEditingController _lngCtl;
+  late final TextEditingController _coordCtl;
   late String _date;
   late bool _overseas;
   PlaceCategory _category = PlaceCategory.scenic;
@@ -429,8 +431,9 @@ class _AddVisitPageState extends State<AddVisitPage> {
     _date = DateFormat('yyyy-MM-dd').format(DateTime.now());
     _title.text = widget.initialTitle;
     _overseas = widget.initialOverseas;
-    _latCtl = TextEditingController(text: widget.lat.toStringAsFixed(6));
-    _lngCtl = TextEditingController(text: widget.lng.toStringAsFixed(6));
+    _coordCtl = TextEditingController(
+      text: '${widget.lat.toStringAsFixed(5)}, ${widget.lng.toStringAsFixed(5)}',
+    );
     _cityCtl = TextEditingController(text: widget.initialCity);
     _nationCtl = TextEditingController(text: widget.initialNation);
     // 首屏异步反推国家/城市（境外/境内点选都适用），不阻塞页面展示。
@@ -441,8 +444,7 @@ class _AddVisitPageState extends State<AddVisitPage> {
   void dispose() {
     _title.dispose();
     _note.dispose();
-    _latCtl.dispose();
-    _lngCtl.dispose();
+    _coordCtl.dispose();
     _cityCtl.dispose();
     _nationCtl.dispose();
     super.dispose();
@@ -466,14 +468,39 @@ class _AddVisitPageState extends State<AddVisitPage> {
     if (paths.isNotEmpty && mounted) setState(() => _photos.addAll(paths));
   }
 
+  /// 解析"纬度, 经度"输入框，兼容中英文逗号/顿号/空格分隔与方向文字。
+  /// 支持：35.65861, 139.74556 / 北纬35.65 东经139.74 / 35.65°S, 139.74°W。
+  ({double lat, double lng})? _parseCoord() {
+    final text = _coordCtl.text.trim();
+    // 分别提取纬度、经度两段（以逗号/顿号/空格分隔），保留负号。
+    final parts = text.split(RegExp(r'[,，、\s]+')).where((p) => p.isNotEmpty).toList();
+    if (parts.length < 2) return null;
+    double? parse(String seg) {
+      final neg = RegExp(r'^[-\-]|[SsWw南西]').hasMatch(seg);
+      final numMatch = RegExp(r'\d+(\.\d+)?').firstMatch(seg);
+      if (numMatch == null) return null;
+      var value = double.tryParse(numMatch.group(0) ?? '');
+      if (value == null) return null;
+      if (neg && value > 0) value = -value;
+      return value;
+    }
+
+    final lat = parse(parts[0]);
+    final lng = parse(parts[1]);
+    if (lat == null || lng == null) return null;
+    if (lat < -90 || lat > 90 || lng < -180 || lng > 180) return null;
+    return (lat: lat, lng: lng);
+  }
+
   /// 根据国家/城市预填情况决定是否需要自动反推。
   /// 境内坐标：腾讯逆地址解析返回省市区，国家固定「中国」；
   /// 境外坐标：海外接口返回 nation + 市级，直接推荐「日本 / 东京」。
   /// 已有预填值（来自地点搜索）时不覆盖，避免覆盖用户已确认的结果。
   Future<void> _autoDetectPlace({bool force = false}) async {
-    final lat = double.tryParse(_latCtl.text.trim());
-    final lng = double.tryParse(_lngCtl.text.trim());
-    if (lat == null || lng == null) return;
+    final coord = _parseCoord();
+    if (coord == null) return;
+    final lat = coord.lat;
+    final lng = coord.lng;
     // 已有国家与城市，且不强制重识别，则不请求接口。
     if (!force && _nationCtl.text.isNotEmpty && _cityCtl.text.isNotEmpty) return;
     if (!force && _hint.isNotEmpty) return;
@@ -493,11 +520,16 @@ class _AddVisitPageState extends State<AddVisitPage> {
         return;
       }
       setState(() {
+        // 优先用识别结果自动填写国家/城市，无需用户手动填写。
         if (hint.nation.isNotEmpty) _nationCtl.text = hint.nation;
         if (hint.city.isNotEmpty) _cityCtl.text = hint.city;
         _detecting = false;
-        final suffix = hint.address.isEmpty ? '' : '（${hint.address}）';
-        _hint = '已根据坐标识别：${hint.nation} · ${hint.city}$suffix';
+        // 只提示城市级结果，不再展示"XX区域"等过细地址。
+        final where = <String>[
+          if (hint.nation.isNotEmpty) hint.nation,
+          if (hint.city.isNotEmpty) hint.city,
+        ].join(' · ');
+        _hint = '已根据坐标识别：$where（可手动修改）';
       });
     } catch (e) {
       if (!mounted) return;
@@ -532,16 +564,15 @@ class _AddVisitPageState extends State<AddVisitPage> {
     double lat = widget.lat;
     double lng = widget.lng;
     if (_overseas) {
-      final parsedLat = double.tryParse(_latCtl.text.trim());
-      final parsedLng = double.tryParse(_lngCtl.text.trim());
-      if (parsedLat == null || parsedLng == null) {
+      final coord = _parseCoord();
+      if (coord == null) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('经纬度格式不正确')),
+          const SnackBar(content: Text('坐标格式不正确，请用"纬度, 经度"')),
         );
         return;
       }
-      lat = parsedLat;
-      lng = parsedLng;
+      lat = coord.lat;
+      lng = coord.lng;
     }
     await VisitDb().insert(Visit(
       title: title,
@@ -566,21 +597,32 @@ class _AddVisitPageState extends State<AddVisitPage> {
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
-          const Text('足迹类型', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w500)),
+          const Text('足迹图标', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w500)),
           const SizedBox(height: 8),
           Wrap(
-            spacing: 8,
+            spacing: 10,
+            runSpacing: 10,
             children: [
               for (final c in PlaceCategory.values)
-                ChoiceChip(
-                  avatar: Image(
-                    image: AssetImage('assets/markers/marker_${c.key}.png'),
-                    width: 20,
-                    height: 20,
+                GestureDetector(
+                  onTap: () => setState(() => _category = c),
+                  child: AnimatedContainer(
+                    duration: const Duration(milliseconds: 150),
+                    padding: const EdgeInsets.all(6),
+                    decoration: BoxDecoration(
+                      color: _category == c ? Colors.teal.withOpacity(0.12) : Colors.transparent,
+                      border: Border.all(
+                        color: _category == c ? Colors.teal : Colors.grey.shade300,
+                        width: _category == c ? 2 : 1,
+                      ),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Image(
+                      image: AssetImage('assets/markers/marker_${c.key}.png'),
+                      width: 40,
+                      height: 40,
+                    ),
                   ),
-                  label: Text(c.label),
-                  selected: _category == c,
-                  onSelected: (_) => setState(() => _category = c),
                 ),
             ],
           ),
@@ -597,26 +639,18 @@ class _AddVisitPageState extends State<AddVisitPage> {
           const SizedBox(height: 8),
           if (_overseas) ...[
             TextField(
-              controller: _latCtl,
-              keyboardType: const TextInputType.numberWithOptions(decimal: true, signed: true),
+              controller: _coordCtl,
+              keyboardType: TextInputType.text,
               decoration: const InputDecoration(
-                labelText: '纬度 latitude',
-                border: OutlineInputBorder(),
-              ),
-              onEditingComplete: () => _autoDetectPlace(force: true),
-            ),
-            const SizedBox(height: 8),
-            TextField(
-              controller: _lngCtl,
-              keyboardType: const TextInputType.numberWithOptions(decimal: true, signed: true),
-              decoration: const InputDecoration(
-                labelText: '经度 longitude',
+                labelText: '坐标（纬度, 经度）',
+                hintText: '如 35.65861, 139.74556',
+                helperText: '顺序为纬度在前、经度在后，支持"北纬xx 东经xx"',
                 border: OutlineInputBorder(),
               ),
               onEditingComplete: () => _autoDetectPlace(force: true),
             ),
             Text(
-              '输入经纬度后会自动识别国家/城市（如东京塔 → 日本 · 东京）',
+              '输入坐标后自动识别并填写国家/城市（如东京塔 → 日本 · 东京）',
               style: const TextStyle(color: Colors.grey, fontSize: 12),
             ),
             const SizedBox(height: 8),

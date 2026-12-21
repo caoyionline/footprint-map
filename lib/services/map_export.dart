@@ -154,7 +154,12 @@ class MapExport {
       outW - pad * 2,
       outH - headerH - footerH - pad,
     );
-    final srcRect = _coverSrcRect(map.width, map.height, mapRect.width, mapRect.height);
+    final srcRect = _coverSrcRect(
+      map.width.toDouble(),
+      map.height.toDouble(),
+      mapRect.width,
+      mapRect.height,
+    );
     canvas.drawImageRect(map, srcRect, mapRect, ui.Paint());
 
     final border = ui.Paint()

@@ -209,8 +209,9 @@ class _MapHomePageState extends State<MapHomePage> {
       MaterialPageRoute<Visit>(builder: (_) => const RecordsPage()),
     );
     // 列表页可能删除过足迹，返回后必须重新读取，否则地图 Marker 仍是旧快照。
+    final latest = await VisitDb().all();
     if (!mounted) return;
-    setState(() => _visits = await VisitDb().all());
+    setState(() => _visits = latest);
     if (picked != null) {
       _controller?.moveCamera(
         CameraUpdate.newLatLngZoom(LatLng(picked.lat, picked.lng), 15),

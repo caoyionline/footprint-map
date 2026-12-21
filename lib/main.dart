@@ -12,6 +12,7 @@ import 'models/visit.dart';
 import 'pages/search_page.dart';
 import 'services/backup.dart';
 import 'services/map_export.dart';
+import 'services/marker_icons.dart';
 import 'services/poi_search.dart';
 
 /// 粗判坐标是否在中国大陆范围外，用于默认切换境内/境外坐标模式。
@@ -51,6 +52,8 @@ class _MapHomePageState extends State<MapHomePage> {
   List<Visit> _visits = <Visit>[];
   LatLng? _picked;
   String? _pickedTitle;
+  String _pickedCity = '';
+  String _pickedNation = '';
   LatLng _center = const LatLng(31.2304, 121.4737);
 
   @override
@@ -65,19 +68,104 @@ class _MapHomePageState extends State<MapHomePage> {
     setState(() => _visits = list);
   }
 
+  ///去重统计覆盖的国家与城市：境内按 city、境外按 nation（无城市时按 nation 兜底）。
+  ({int countries, int cities}) get _coverage {
+    final nations = <String>{};
+    final cities = <String>{};
+    for (final v in _visits) {
+      final nation = v.nation.trim();
+      final city = v.city.trim();
+      if (nation.isNotEmpty) {
+        nations.add(nation);
+      } else if (v.isOverseas) {
+        nations.add('境外');
+      } else if (city.isNotEmpty) {
+        nations.add('中国');
+      }
+      if (city.isNotEmpty) {
+        cities.add(city);
+      }
+    }
+    return (countries: nations.length, cities: cities.length);
+  }
+
   Set<Marker> _markers() {
     final set = <Marker>{
       for (final v in _visits)
         Marker(
           id: 'v${v.id}',
           position: LatLng(v.lat, v.lng),
+          icon: MarkerIcons.iconFor(v.category),
           infoWindow: InfoWindow(title: v.title, snippet: v.date),
+          onTap: () => _showVisit(v),
         ),
     };
     if (_picked != null) {
-      set.add(Marker(id: 'picked', position: _picked!));
+      set.add(Marker(id: 'picked', position: _picked!, icon: MarkerIcons.picked));
     }
     return set;
+  }
+
+  ///点击已保存足迹：弹出详情卡，展示打卡时上传的照片。
+  void _showVisit(Visit visit) {
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      builder: (ctx) => SafeArea(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(20, 16, 20, 28),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Row(
+                children: [
+                  Image(
+                    image: AssetImage(
+                      'assets/markers/marker_${visit.placeCategory.key}.png',
+                    ),
+                    width: 34,
+                    height: 34,
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      visit.title,
+                      style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w500),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              Text(
+                '${visit.date} · ${visit.placeCategory.label}'
+                '${visit.city.isEmpty ? '' : ' · ${visit.city}'}',
+                style: const TextStyle(color: Colors.grey, fontSize: 13),
+              ),
+              if (visit.note.isNotEmpty) ...[
+                const SizedBox(height: 12),
+                Text(visit.note, style: const TextStyle(fontSize: 14)),
+              ],
+              const SizedBox(height: 16),
+              if (visit.photos.isEmpty)
+                const Text('这条足迹没有上传照片', style: TextStyle(color: Colors.grey))
+              else
+                ...visit.photos.map((path) {
+                  final file = File(path);
+                  if (!file.existsSync()) return const SizedBox.shrink();
+                  return Padding(
+                    padding: const EdgeInsets.only(bottom: 10),
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(8),
+                      child: Image.file(file, fit: BoxFit.cover),
+                    ),
+                  );
+                }),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 
   Future<void> _addVisit() async {
@@ -88,6 +176,8 @@ class _MapHomePageState extends State<MapHomePage> {
               lat: target.latitude,
               lng: target.longitude,
               initialTitle: _pickedTitle ?? '',
+              initialCity: _pickedCity,
+              initialNation: _pickedNation,
               initialOverseas: looksOverseas(target.latitude, target.longitude),
             ),
       ),
@@ -97,6 +187,8 @@ class _MapHomePageState extends State<MapHomePage> {
       setState(() {
         _picked = null;
         _pickedTitle = null;
+        _pickedCity = '';
+        _pickedNation = '';
       });
     }
   }
@@ -117,11 +209,13 @@ class _MapHomePageState extends State<MapHomePage> {
     final controller = _controller;
     if (controller == null) return;
     try {
-      final file = await MapExport(controller: controller, visits: _visits)
+      final result = await MapExport(controller: controller, visits: _visits)
           .exportPng(label, zoom);
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('已导出：$label → ${file.path}')),
+        SnackBar(content: Text(result.savedToGallery
+            ? '已保存到相册：$label（拍立得样式）'
+            : '图片已存到 App 内：${result.file.path}\n保存到相册失败，请检查相册权限')),
       );
     } catch (e) {
       if (!mounted) return;
@@ -151,6 +245,8 @@ class _MapHomePageState extends State<MapHomePage> {
     setState(() {
       _picked = target;
       _pickedTitle = result.title;
+      _pickedCity = result.city;
+      _pickedNation = result.nation;
       _center = target;
     });
   }
@@ -182,7 +278,7 @@ class _MapHomePageState extends State<MapHomePage> {
       await _reload();
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('已恢复 $count 条打卡记录')),
+        SnackBar(content: Text('已恢复 $count 条足迹')),
       );
     } catch (e) {
       if (!mounted) return;
@@ -204,7 +300,7 @@ class _MapHomePageState extends State<MapHomePage> {
             icon: const Icon(Icons.search),
           ),
           IconButton(
-            tooltip: '打卡列表',
+            tooltip: '足迹列表',
             onPressed: _openRecords,
             icon: const Icon(Icons.list_alt),
           ),
@@ -232,24 +328,38 @@ class _MapHomePageState extends State<MapHomePage> {
           ),
         ],
       ),
-      body: TencentMap(
-        apiKey: const TencentMapApiKey(
-          androidKey: appMapKey,
-          iosKey: appMapKey,
-        ),
-        initialCameraPosition: CameraPosition(target: _center, zoom: 12),
-        onMapCreated: (controller) => _controller = controller,
-        onCameraMoveEnd: (position) => _center = position.target,
-        onTap: (latLng) => setState(() {
-              _picked = latLng;
-              _pickedTitle = null;
-            }),
-        markers: _markers(),
+      body: Stack(
+        children: [
+          TencentMap(
+            apiKey: const TencentMapApiKey(
+              androidKey: appMapKey,
+              iosKey: appMapKey,
+            ),
+            initialCameraPosition: CameraPosition(target: _center, zoom: 12),
+            onMapCreated: (controller) => _controller = controller,
+            onCameraMoveEnd: (position) => _center = position.target,
+            onTap: (latLng) => setState(() {
+                  _picked = latLng;
+                  _pickedTitle = null;
+                  _pickedCity = '';
+                  _pickedNation = '';
+                }),
+            markers: _markers(),
+          ),
+          Positioned(
+            top: 12,
+            left: 12,
+            child: _CoverageBadge(
+              countries: _coverage.countries,
+              cities: _coverage.cities,
+            ),
+          ),
+        ],
       ),
       floatingActionButton: FloatingActionButton.extended(
         onPressed: _addVisit,
         icon: const Icon(Icons.add_location_alt),
-        label: const Text('打卡'),
+        label: const Text('添加足迹'),
       ),
     );
   }
@@ -261,12 +371,16 @@ class AddVisitPage extends StatefulWidget {
     required this.lat,
     required this.lng,
     this.initialTitle = '',
+    this.initialCity = '',
+    this.initialNation = '',
     this.initialOverseas = false,
   });
 
   final double lat;
   final double lng;
   final String initialTitle;
+  final String initialCity;
+  final String initialNation;
   final bool initialOverseas;
 
   @override
@@ -280,6 +394,9 @@ class _AddVisitPageState extends State<AddVisitPage> {
   late final TextEditingController _lngCtl;
   late String _date;
   late bool _overseas;
+  PlaceCategory _category = PlaceCategory.scenic;
+  late final TextEditingController _cityCtl;
+  late final TextEditingController _nationCtl;
   final List<String> _photos = <String>[];
 
   @override
@@ -290,6 +407,8 @@ class _AddVisitPageState extends State<AddVisitPage> {
     _overseas = widget.initialOverseas;
     _latCtl = TextEditingController(text: widget.lat.toStringAsFixed(6));
     _lngCtl = TextEditingController(text: widget.lng.toStringAsFixed(6));
+    _cityCtl = TextEditingController(text: widget.initialCity);
+    _nationCtl = TextEditingController(text: widget.initialNation);
   }
 
   @override
@@ -298,6 +417,8 @@ class _AddVisitPageState extends State<AddVisitPage> {
     _note.dispose();
     _latCtl.dispose();
     _lngCtl.dispose();
+    _cityCtl.dispose();
+    _nationCtl.dispose();
     super.dispose();
   }
 
@@ -349,6 +470,9 @@ class _AddVisitPageState extends State<AddVisitPage> {
       lng: lng,
       coordSystem: _overseas ? 'wgs84' : 'gcj02',
       photos: _photos,
+      category: _category.key,
+      city: _cityCtl.text.trim(),
+      nation: _nationCtl.text.trim(),
     ));
     if (!mounted) return;
     Navigator.of(context).pop(true);
@@ -357,10 +481,29 @@ class _AddVisitPageState extends State<AddVisitPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('新增打卡')),
+      appBar: AppBar(title: const Text('添加足迹')),
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
+          const Text('足迹类型', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w500)),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            children: [
+              for (final c in PlaceCategory.values)
+                ChoiceChip(
+                  avatar: Image(
+                    image: AssetImage('assets/markers/marker_${c.key}.png'),
+                    width: 20,
+                    height: 20,
+                  ),
+                  label: Text(c.label),
+                  selected: _category == c,
+                  onSelected: (_) => setState(() => _category = c),
+                ),
+            ],
+          ),
+          const SizedBox(height: 16),
           SwitchListTile(
             contentPadding: EdgeInsets.zero,
             value: _overseas,
@@ -401,6 +544,30 @@ class _AddVisitPageState extends State<AddVisitPage> {
             decoration: const InputDecoration(labelText: '地点名称', border: OutlineInputBorder()),
           ),
           const SizedBox(height: 12),
+          Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  controller: _cityCtl,
+                  decoration: const InputDecoration(
+                    labelText: '城市（统计用）',
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: TextField(
+                  controller: _nationCtl,
+                  decoration: const InputDecoration(
+                    labelText: '国家（统计用）',
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
           ListTile(
             contentPadding: EdgeInsets.zero,
             title: const Text('到访日期'),
@@ -433,7 +600,7 @@ class _AddVisitPageState extends State<AddVisitPage> {
               ),
             ),
           const SizedBox(height: 20),
-          FilledButton(onPressed: _save, child: const Text('保存打卡')),
+          FilledButton(onPressed: _save, child: const Text('保存足迹')),
         ],
       ),
     );
@@ -473,9 +640,9 @@ class _RecordsPageState extends State<RecordsPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('打卡列表')),
+      appBar: AppBar(title: const Text('足迹列表')),
       body: _visits.isEmpty
-          ? const Center(child: Text('还没有打卡记录'))
+          ? const Center(child: Text('还没有足迹'))
           : ListView.builder(
               itemCount: _visits.length,
               itemBuilder: (_, i) {
@@ -483,7 +650,7 @@ class _RecordsPageState extends State<RecordsPage> {
                 return ListTile(
                   title: Text(v.title),
                   subtitle: Text(
-                    '${v.date} · ${v.isOverseas ? '境外 · ' : ''}${v.note}',
+                    '${v.date} · ${v.placeCategory.label}${v.note.isEmpty ? '' : ' · ${v.note}'}',
                   ),
                   onTap: () => Navigator.of(context).pop(v),
                   trailing: IconButton(
@@ -493,6 +660,40 @@ class _RecordsPageState extends State<RecordsPage> {
                 );
               },
             ),
+    );
+  }
+}
+
+///地图左上角的覆盖统计徽标：足迹覆盖多少个国家、多少个城市。
+class _CoverageBadge extends StatelessWidget {
+  const _CoverageBadge({required this.countries, required this.cities});
+
+  final int countries;
+  final int cities;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      decoration: BoxDecoration(
+        color: Colors.white.withOpacity(0.92),
+        borderRadius: BorderRadius.circular(20),
+        boxShadow: const [
+          BoxShadow(color: Color(0x22000000), blurRadius: 6, offset: Offset(0, 2)),
+        ],
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const Icon(Icons.public, size: 16, color: Colors.red),
+          const SizedBox(width: 4),
+          Text('$countries 国', style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w500)),
+          const SizedBox(width: 10),
+          const Icon(Icons.location_city, size: 16, color: Colors.red),
+          const SizedBox(width: 4),
+          Text('$cities 城', style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w500)),
+        ],
+      ),
     );
   }
 }

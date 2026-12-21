@@ -1,3 +1,24 @@
+///足迹地点分类：景点 / 酒店 / 饭店 / 机场 / 火车站。
+///以字符串持久化，兼容旧数据（默认 scenic）。
+enum PlaceCategory {
+  scenic('scenic', '景点'),
+  hotel('hotel', '酒店'),
+  restaurant('restaurant', '饭店'),
+  airport('airport', '机场'),
+  station('station', '火车站');
+
+  const PlaceCategory(this.key, this.label);
+
+  final String key;
+  final String label;
+
+  static PlaceCategory fromKey(String? key) =>
+      PlaceCategory.values.firstWhere(
+        (c) => c.key == key,
+        orElse: () => PlaceCategory.scenic,
+      );
+}
+
 class Visit {
   final int? id;
   final String title;
@@ -7,6 +28,9 @@ class Visit {
   final double lng;
   final String coordSystem; // 'gcj02'（国内）或 'wgs84'（境外）
   final List<String> photos;
+  final String category; // PlaceCategory.key
+  final String city; // 来自腾讯搜索结果 ad_info.city，用于统计覆盖城市
+  final String nation; // 来自腾讯搜索结果 ad_info.nation，用于统计覆盖国家
 
   const Visit({
     this.id,
@@ -17,9 +41,14 @@ class Visit {
     required this.lng,
     this.coordSystem = 'gcj02',
     this.photos = const <String>[],
+    this.category = 'scenic',
+    this.city = '',
+    this.nation = '',
   });
 
   bool get isOverseas => coordSystem == 'wgs84';
+
+  PlaceCategory get placeCategory => PlaceCategory.fromKey(category);
 
   Visit copyWith({
     int? id,
@@ -30,6 +59,9 @@ class Visit {
     double? lng,
     String? coordSystem,
     List<String>? photos,
+    String? category,
+    String? city,
+    String? nation,
   }) =>
       Visit(
         id: id ?? this.id,
@@ -40,6 +72,9 @@ class Visit {
         lng: lng ?? this.lng,
         coordSystem: coordSystem ?? this.coordSystem,
         photos: photos ?? this.photos,
+        category: category ?? this.category,
+        city: city ?? this.city,
+        nation: nation ?? this.nation,
       );
 
   Map<String, Object?> toMap() => {
@@ -51,6 +86,9 @@ class Visit {
         'lng': lng,
         'coordSystem': coordSystem,
         'photos': photos.join(','),
+        'category': category,
+        'city': city,
+        'nation': nation,
       };
 
   factory Visit.fromMap(Map<String, Object?> map) => Visit(
@@ -65,5 +103,8 @@ class Visit {
             .split(',')
             .where((s) => s.isNotEmpty)
             .toList(),
+        category: map['category'] as String? ?? 'scenic',
+        city: map['city'] as String? ?? '',
+        nation: map['nation'] as String? ?? '',
       );
 }

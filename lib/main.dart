@@ -16,6 +16,7 @@ import 'services/location_service.dart';
 import 'services/map_export.dart';
 import 'services/marker_icons.dart';
 import 'services/poi_search.dart';
+import 'services/reverse_geocode.dart';
 import 'widgets/option_picker.dart';
 
 /// 粗判坐标是否在中国大陆范围外，用于默认切换境内/境外坐标模式。
@@ -419,6 +420,8 @@ class _AddVisitPageState extends State<AddVisitPage> {
   late final TextEditingController _cityCtl;
   late final TextEditingController _nationCtl;
   final List<String> _photos = <String>[];
+  bool _detecting = false;
+  String _hint = '';
 
   @override
   void initState() {
@@ -430,6 +433,8 @@ class _AddVisitPageState extends State<AddVisitPage> {
     _lngCtl = TextEditingController(text: widget.lng.toStringAsFixed(6));
     _cityCtl = TextEditingController(text: widget.initialCity);
     _nationCtl = TextEditingController(text: widget.initialNation);
+    // 首屏异步反推国家/城市（境外/境内点选都适用），不阻塞页面展示。
+    WidgetsBinding.instance.addPostFrameCallback((_) => _autoDetectPlace());
   }
 
   @override
@@ -461,36 +466,59 @@ class _AddVisitPageState extends State<AddVisitPage> {
     if (paths.isNotEmpty && mounted) setState(() => _photos.addAll(paths));
   }
 
-  /// 选择国家：内置列表打底 + 后台联网刷新，选完回填标准名称。
+  /// 根据国家/城市预填情况决定是否需要自动反推。
+  /// 境内坐标：腾讯逆地址解析返回省市区，国家固定「中国」；
+  /// 境外坐标：海外接口返回 nation + 市级，直接推荐「日本 / 东京」。
+  /// 已有预填值（来自地点搜索）时不覆盖，避免覆盖用户已确认的结果。
+  Future<void> _autoDetectPlace({bool force = false}) async {
+    final lat = double.tryParse(_latCtl.text.trim());
+    final lng = double.tryParse(_lngCtl.text.trim());
+    if (lat == null || lng == null) return;
+    // 已有国家与城市，且不强制重识别，则不请求接口。
+    if (!force && _nationCtl.text.isNotEmpty && _cityCtl.text.isNotEmpty) return;
+    if (!force && _hint.isNotEmpty) return;
+    setState(() => _detecting = true);
+    try {
+      final hint = await ReverseGeocoder.instance.lookup(
+        lat: lat,
+        lng: lng,
+        overseas: _overseas,
+      );
+      if (!mounted) return;
+      if (hint.isEmpty) {
+        setState(() {
+          _detecting = false;
+          _hint = '未能识别位置，请手动填写国家/城市';
+        });
+        return;
+      }
+      setState(() {
+        if (hint.nation.isNotEmpty) _nationCtl.text = hint.nation;
+        if (hint.city.isNotEmpty) _cityCtl.text = hint.city;
+        _detecting = false;
+        final suffix = hint.address.isEmpty ? '' : '（${hint.address}）';
+        _hint = '已根据坐标识别：${hint.nation} · ${hint.city}$suffix';
+      });
+    } catch (e) {
+      if (!mounted) return;
+      final msg = e.toString().replaceFirst('StateError: ', '');
+      setState(() {
+        _detecting = false;
+        _hint = '位置识别失败（$msg），请手动填写';
+      });
+    }
+  }
+
+  /// 选择国家：内置标准列表，输入中文/拼音/国家码筛选。
   Future<void> _pickNation() async {
-    final svc = LocationService.instance;
-    // 先用当前列表立即弹出，联网刷新失败也不影响选择。
-    svc.refreshCountries().then((_) {
-      if (mounted) setState(() {});
-    });
     final picked = await OptionPicker.show(
       context,
       title: '选择国家/地区',
-      options: svc.countries,
+      options: LocationService.instance.countries,
       selected: _nationCtl.text.isEmpty ? null : _nationCtl.text,
       hint: '输入中文或拼音，如 日本 / rb / JP',
     );
     if (picked != null) setState(() => _nationCtl.text = picked.name);
-  }
-
-  /// 选择城市：境内用中国城市表，境外用常用境外城市表；
-  /// 两者都允许手动输入兜底（长尾城市）。
-  Future<void> _pickCity() async {
-    final opts = _overseas ? builtInOverseasCities : builtInCities;
-    final picked = await OptionPicker.show(
-      context,
-      title: _overseas ? '选择城市（境外）' : '选择城市',
-      options: opts,
-      selected: _cityCtl.text.isEmpty ? null : _cityCtl.text,
-      hint: '输入中文或拼音，如 温州 / wz',
-      allowCustom: true,
-    );
-    if (picked != null) setState(() => _cityCtl.text = picked.name);
   }
 
   Future<void> _save() async {
@@ -575,6 +603,7 @@ class _AddVisitPageState extends State<AddVisitPage> {
                 labelText: '纬度 latitude',
                 border: OutlineInputBorder(),
               ),
+              onEditingComplete: () => _autoDetectPlace(force: true),
             ),
             const SizedBox(height: 8),
             TextField(
@@ -584,6 +613,11 @@ class _AddVisitPageState extends State<AddVisitPage> {
                 labelText: '经度 longitude',
                 border: OutlineInputBorder(),
               ),
+              onEditingComplete: () => _autoDetectPlace(force: true),
+            ),
+            Text(
+              '输入经纬度后会自动识别国家/城市（如东京塔 → 日本 · 东京）',
+              style: const TextStyle(color: Colors.grey, fontSize: 12),
             ),
             const SizedBox(height: 8),
           ] else
@@ -600,28 +634,11 @@ class _AddVisitPageState extends State<AddVisitPage> {
           Row(
             children: [
               Expanded(
-                child: InkWell(
-                  onTap: _pickCity,
-                  child: InputDecorator(
-                    decoration: const InputDecoration(
-                      labelText: '城市（统计用）',
-                      border: OutlineInputBorder(),
-                    ),
-                    child: Row(
-                      children: [
-                        Expanded(
-                          child: Text(
-                            _cityCtl.text.isEmpty ? '点击选择' : _cityCtl.text,
-                            style: TextStyle(
-                              color: _cityCtl.text.isEmpty ? Colors.grey : null,
-                            ),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ),
-                        const Icon(Icons.expand_more, size: 18),
-                      ],
-                    ),
+                child: TextField(
+                  controller: _cityCtl,
+                  decoration: const InputDecoration(
+                    labelText: '城市（统计用）',
+                    border: OutlineInputBorder(),
                   ),
                 ),
               ),
@@ -654,12 +671,33 @@ class _AddVisitPageState extends State<AddVisitPage> {
               ),
             ],
           ),
-          const Padding(
-            padding: EdgeInsets.only(top: 6),
-            child: Text(
-              '国家/城市从标准列表选择，按拼音首字母排序，可输入关键字筛选',
-              style: TextStyle(color: Colors.grey, fontSize: 12),
-            ),
+          const SizedBox(height: 6),
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  _hint.isEmpty
+                      ? '城市已根据坐标自动识别，可手动修改；国家从标准列表选择'
+                      : _hint,
+                  style: TextStyle(
+                    color: _hint.isEmpty ? Colors.grey : Colors.teal,
+                    fontSize: 12,
+                  ),
+                ),
+              ),
+              if (_detecting)
+                const SizedBox(
+                  width: 16,
+                  height: 16,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
+              else
+                IconButton(
+                  tooltip: '根据坐标重新识别国家/城市',
+                  icon: const Icon(Icons.my_location, size: 20, color: Colors.teal),
+                  onPressed: () => _autoDetectPlace(force: true),
+                ),
+            ],
           ),
           const SizedBox(height: 12),
           ListTile(

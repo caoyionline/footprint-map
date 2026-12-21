@@ -210,7 +210,7 @@ class _SearchPageState extends State<SearchPage> {
           Expanded(
             child: _results.isEmpty
                 ? const Center(child: Text('搜索地点，或手动输入坐标'))
-                : ListView.builder(
+                : ListView.separated(
                     itemCount: _results.length,
                     separatorBuilder: (_, __) => const Divider(height: 1, indent: 12),
                     itemBuilder: (_, i) {

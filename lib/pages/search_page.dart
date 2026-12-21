@@ -178,7 +178,7 @@ class _SearchPageState extends State<SearchPage> {
                         child: TextField(
                           controller: _keyword,
                           decoration: const InputDecoration(
-                            labelText: '关键词（可带城市名，如 温州博物馆）',
+                            labelText: '输入地点关键词（如 温州博物馆）',
                             border: OutlineInputBorder(),
                           ),
                           onSubmitted: (_) => _doSearch(),
@@ -212,12 +212,49 @@ class _SearchPageState extends State<SearchPage> {
                 ? const Center(child: Text('搜索地点，或手动输入坐标'))
                 : ListView.builder(
                     itemCount: _results.length,
+                    separatorBuilder: (_, __) => const Divider(height: 1, indent: 12),
                     itemBuilder: (_, i) {
                       final r = _results[i];
-                      return ListTile(
-                        title: Text(r.title),
-                        subtitle: Text(r.address),
+                      return InkWell(
                         onTap: () => Navigator.of(context).pop(r),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.center,
+                            children: [
+                              Expanded(
+                                flex: 3,
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(r.title, style: const TextStyle(fontSize: 15)),
+                                    if (r.address.isNotEmpty)
+                                      Padding(
+                                        padding: const EdgeInsets.only(top: 3),
+                                        child: Text(
+                                          r.address,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: const TextStyle(fontSize: 12, color: Colors.grey),
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                              ),
+                              const SizedBox(width: 12),
+                              SizedBox(
+                                width: 76,
+                                child: Text(
+                                  r.city.isEmpty ? '—' : r.city,
+                                  textAlign: TextAlign.right,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(fontSize: 13, color: Colors.teal),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
                       );
                     },
                   ),

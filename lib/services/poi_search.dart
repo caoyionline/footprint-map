@@ -9,8 +9,8 @@ class PoiResult {
   final String address;
   final double lat;
   final double lng;
-  final String city; // ad_info.city
-  final String nation; // ad_info.nation
+  final String city; //  suggestion.city（为空时用 district 兜底）
+  final String nation; // 境内接口固定中国
 
   const PoiResult({
     required this.title,
@@ -23,9 +23,10 @@ class PoiResult {
 }
 
 class PoiSearch {
-  ///境内搜索：默认全国范围 region(全国)。腾讯地点搜索接口只覆盖中国大陆 POI，
-  ///输入带城市名的关键词（如「温州博物馆」）即可直接命中目标城市，无需范围开关。
-  ///nearby 只用于逆地理编码失败时按坐标兜底，已不再作为主搜索方式。
+  ///境内全国关键词搜索。
+  ///用 suggestion 接口而不是 region(全国) 的 search：后者在结果分散于多城时
+  ///只返回城市 cluster，会逼用户先输城市名；suggestion 默认全国范围，
+  ///直接返回候选 POI，且每条自带 city，正好用于结果列表右列。
   Future<List<PoiResult>> search({
     required String keyword,
     required double lat,
@@ -38,41 +39,45 @@ class PoiSearch {
     }
     final uri = Uri.https(
       'apis.map.qq.com',
-      '/ws/place/v1/search',
+      '/ws/place/v1/suggestion',
       <String, String>{
         'key': appMapKey,
         'keyword': keyword,
-        'boundary': 'region(全国)',
-        'page_size': '10',
+        'page_size': '20',
+        'page_index': '1',
+        'address_format': 'short',
         'output': 'json',
       },
     );
     final response = await http.get(uri).timeout(const Duration(seconds: 10));
-    // 不依赖服务器 Content-Type：腾讯接口有时不带 charset，直接用 utf8 解原始字节。
+    // 腾讯接口有时不写 charset，直接解原始字节更稳。
     final body = jsonDecode(utf8.decode(response.bodyBytes)) as Map<String, dynamic>;
     if (body['status'] != 0) {
       throw StateError(body['message']?.toString() ?? '搜索失败');
     }
-    final raw = body['data'];
-    // region(全国) 在无高权重结果时会返回各城市统计 cluster 而非 POI 列表。
-    // 这种情况提示用户把城市名写进关键词，避免看起来像"没结果"。
-    if ((raw == null || (raw as List<dynamic>).isEmpty) &&
-        body['cluster'] is List && (body['cluster'] as List<dynamic>).isNotEmpty) {
-      throw StateError('结果太多，请在关键词前加上城市名，例如「温州博物馆」再搜');
-    }
-    final data = raw as List<dynamic>? ?? <dynamic>[];
-    return data.map((item) {
+    final raw = body['data'] as List<dynamic>? ?? <dynamic>[];
+    final results = <PoiResult>[];
+    final seen = <String>{};
+    for (final item in raw) {
       final m = item as Map<String, dynamic>;
-      final location = m['location'] as Map<String, dynamic>;
-      final ad = m['ad_info'] as Map<String, dynamic>?;
-      return PoiResult(
-        title: m['title']?.toString() ?? '',
+      // type=4 是行政区划，不是具体地点，结果列表里不展示。
+      if (m['type'] == 4) continue;
+      final location = m['location'] as Map<String, dynamic>?;
+      if (location == null) continue;
+      final title = m['title']?.toString().trim() ?? '';
+      if (title.isEmpty) continue;
+      final city = (m['city']?.toString() ?? m['district']?.toString() ?? '').trim();
+      final dedupeKey = '$title|$city';
+      if (!seen.add(dedupeKey)) continue;
+      results.add(PoiResult(
+        title: title,
         address: m['address']?.toString() ?? '',
         lat: (location['lat'] as num).toDouble(),
         lng: (location['lng'] as num).toDouble(),
-        city: ad?['city']?.toString() ?? '',
-        nation: ad?['nation']?.toString() ?? '',
-      );
-    }).toList();
+        city: city,
+        nation: '中国',
+      ));
+    }
+    return results;
   }
 }

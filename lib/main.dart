@@ -7,13 +7,16 @@ import 'package:intl/intl.dart';
 
 import 'config.dart';
 import 'data/db.dart';
+import 'data/locations.dart';
 import 'data/photo_store.dart';
 import 'models/visit.dart';
 import 'pages/search_page.dart';
 import 'services/backup.dart';
+import 'services/location_service.dart';
 import 'services/map_export.dart';
 import 'services/marker_icons.dart';
 import 'services/poi_search.dart';
+import 'widgets/option_picker.dart';
 
 /// 粗判坐标是否在中国大陆范围外，用于默认切换境内/境外坐标模式。
 /// 这只是默认值，用户在打卡页可手动切换。
@@ -24,6 +27,7 @@ Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await TencentMapInitializer.setAgreePrivacy(true);
   await TencentMapInitializer.start();
+  await LocationService.instance.load();
   runApp(const FootprintApp());
 }
 
@@ -55,6 +59,7 @@ class _MapHomePageState extends State<MapHomePage> {
   String _pickedCity = '';
   String _pickedNation = '';
   LatLng _center = const LatLng(31.2304, 121.4737);
+  MapType _mapType = MapType.normal;
 
   @override
   void initState() {
@@ -299,6 +304,16 @@ class _MapHomePageState extends State<MapHomePage> {
       appBar: AppBar(
         title: const Text('足迹地图'),
         actions: [
+          PopupMenuButton<MapType>(
+            tooltip: '地图图层',
+            onSelected: (type) => setState(() => _mapType = type),
+            icon: const Icon(Icons.layers_outlined),
+            itemBuilder: (_) => const [
+              PopupMenuItem(value: MapType.normal, child: Text('标准地图')),
+              PopupMenuItem(value: MapType.satellite, child: Text('卫星地图')),
+              PopupMenuItem(value: MapType.dark, child: Text('暗色地图')),
+            ],
+          ),
           IconButton(
             tooltip: '地点搜索',
             onPressed: _openSearch,
@@ -341,6 +356,7 @@ class _MapHomePageState extends State<MapHomePage> {
               iosKey: appMapKey,
             ),
             initialCameraPosition: CameraPosition(target: _center, zoom: 12),
+            mapType: _mapType,
             onMapCreated: (controller) => _controller = controller,
             onCameraMoveEnd: (position) => _center = position.target,
             onTap: (latLng) => setState(() {
@@ -443,6 +459,38 @@ class _AddVisitPageState extends State<AddVisitPage> {
   Future<void> _pickPhotos() async {
     final paths = await PhotoStore().pickAndSave();
     if (paths.isNotEmpty && mounted) setState(() => _photos.addAll(paths));
+  }
+
+  /// 选择国家：内置列表打底 + 后台联网刷新，选完回填标准名称。
+  Future<void> _pickNation() async {
+    final svc = LocationService.instance;
+    // 先用当前列表立即弹出，联网刷新失败也不影响选择。
+    svc.refreshCountries().then((_) {
+      if (mounted) setState(() {});
+    });
+    final picked = await OptionPicker.show(
+      context,
+      title: '选择国家/地区',
+      options: svc.countries,
+      selected: _nationCtl.text.isEmpty ? null : _nationCtl.text,
+      hint: '输入中文或拼音，如 日本 / rb / JP',
+    );
+    if (picked != null) setState(() => _nationCtl.text = picked.name);
+  }
+
+  /// 选择城市：境内用中国城市表，境外用常用境外城市表；
+  /// 两者都允许手动输入兜底（长尾城市）。
+  Future<void> _pickCity() async {
+    final opts = _overseas ? builtInOverseasCities : builtInCities;
+    final picked = await OptionPicker.show(
+      context,
+      title: _overseas ? '选择城市（境外）' : '选择城市',
+      options: opts,
+      selected: _cityCtl.text.isEmpty ? null : _cityCtl.text,
+      hint: '输入中文或拼音，如 温州 / wz',
+      allowCustom: true,
+    );
+    if (picked != null) setState(() => _cityCtl.text = picked.name);
   }
 
   Future<void> _save() async {
@@ -552,25 +600,66 @@ class _AddVisitPageState extends State<AddVisitPage> {
           Row(
             children: [
               Expanded(
-                child: TextField(
-                  controller: _cityCtl,
-                  decoration: const InputDecoration(
-                    labelText: '城市（统计用）',
-                    border: OutlineInputBorder(),
+                child: InkWell(
+                  onTap: _pickCity,
+                  child: InputDecorator(
+                    decoration: const InputDecoration(
+                      labelText: '城市（统计用）',
+                      border: OutlineInputBorder(),
+                    ),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            _cityCtl.text.isEmpty ? '点击选择' : _cityCtl.text,
+                            style: TextStyle(
+                              color: _cityCtl.text.isEmpty ? Colors.grey : null,
+                            ),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                        const Icon(Icons.expand_more, size: 18),
+                      ],
+                    ),
                   ),
                 ),
               ),
               const SizedBox(width: 8),
               Expanded(
-                child: TextField(
-                  controller: _nationCtl,
-                  decoration: const InputDecoration(
-                    labelText: '国家（统计用）',
-                    border: OutlineInputBorder(),
+                child: InkWell(
+                  onTap: _pickNation,
+                  child: InputDecorator(
+                    decoration: const InputDecoration(
+                      labelText: '国家（统计用）',
+                      border: OutlineInputBorder(),
+                    ),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            _nationCtl.text.isEmpty ? '点击选择' : _nationCtl.text,
+                            style: TextStyle(
+                              color: _nationCtl.text.isEmpty ? Colors.grey : null,
+                            ),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                        const Icon(Icons.expand_more, size: 18),
+                      ],
+                    ),
                   ),
                 ),
               ),
             ],
+          ),
+          const Padding(
+            padding: EdgeInsets.only(top: 6),
+            child: Text(
+              '国家/城市从标准列表选择，按拼音首字母排序，可输入关键字筛选',
+              style: TextStyle(color: Colors.grey, fontSize: 12),
+            ),
           ),
           const SizedBox(height: 12),
           ListTile(

@@ -60,6 +60,7 @@ class _MapHomePageState extends State<MapHomePage> {
   String? _pickedTitle;
   String _pickedCity = '';
   String _pickedNation = '';
+  String _pickedAddress = '';
   LatLng _center = const LatLng(31.2304, 121.4737);
   MapType _mapType = MapType.satellite;
 
@@ -104,72 +105,13 @@ class _MapHomePageState extends State<MapHomePage> {
           position: LatLng(v.lat, v.lng),
           icon: MarkerIcons.iconFor(v.category),
           infoWindow: InfoWindow(title: v.title, snippet: v.date),
-          onTap: () => _showVisit(v),
+          onTap: () => showVisitDetail(context, v),
         ),
     };
     if (_picked != null) {
       set.add(Marker(id: 'picked', position: _picked!, icon: MarkerIcons.picked));
     }
     return set;
-  }
-
-  ///点击已保存足迹：弹出详情卡，展示打卡时上传的照片。
-  void _showVisit(Visit visit) {
-    showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      builder: (ctx) => SafeArea(
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.fromLTRB(20, 16, 20, 28),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Row(
-                children: [
-                  Image(
-                    image: AssetImage(
-                      'assets/markers/marker_${visit.placeCategory.key}.png',
-                    ),
-                    width: 34,
-                    height: 34,
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Text(
-                      visit.title,
-                      style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w500),
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 6),
-              Text(
-                '${visit.date} · ${visit.placeCategory.label}'
-                '${visit.city.isEmpty ? '' : ' · ${visit.city}'}',
-                style: const TextStyle(color: Colors.grey, fontSize: 13),
-              ),
-              if (visit.note.isNotEmpty) ...[
-                const SizedBox(height: 12),
-                Text(visit.note, style: const TextStyle(fontSize: 14)),
-              ],
-              const SizedBox(height: 16),
-              ...() {
-                final existing = visit.photos
-                    .where((p) => File(p).existsSync())
-                    .toList(growable: false);
-                if (existing.isEmpty) {
-                  return const [
-                    Text('这条足迹没有上传照片', style: TextStyle(color: Colors.grey)),
-                  ];
-                }
-                return [_PhotoGallery(paths: existing)];
-              }(),
-            ],
-          ),
-        ),
-      ),
-    );
   }
 
   Future<void> _addVisit() async {
@@ -182,6 +124,7 @@ class _MapHomePageState extends State<MapHomePage> {
               initialTitle: _pickedTitle ?? '',
               initialCity: _pickedCity,
               initialNation: _pickedNation,
+              initialAddress: _pickedAddress,
               initialOverseas: looksOverseas(target.latitude, target.longitude),
             ),
       ),
@@ -193,6 +136,7 @@ class _MapHomePageState extends State<MapHomePage> {
         _pickedTitle = null;
         _pickedCity = '';
         _pickedNation = '';
+        _pickedAddress = '';
       });
     }
   }
@@ -272,6 +216,7 @@ class _MapHomePageState extends State<MapHomePage> {
       _pickedTitle = result.title;
       _pickedCity = result.city;
       _pickedNation = result.nation;
+      _pickedAddress = result.address;
       _center = target;
     });
   }
@@ -317,7 +262,21 @@ class _MapHomePageState extends State<MapHomePage> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: const Text('足迹地图'),
+        title: Text.rich(
+          TextSpan(
+            text: '足迹地图',
+            children: [
+              TextSpan(
+                text: ' · Memory of Life',
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.normal,
+                  color: Theme.of(context).colorScheme.onSurfaceVariant,
+                ),
+              ),
+            ],
+          ),
+        ),
         actions: [
           PopupMenuButton<MapType>(
             tooltip: '地图图层',
@@ -328,11 +287,6 @@ class _MapHomePageState extends State<MapHomePage> {
               PopupMenuItem(value: MapType.satellite, child: Text('卫星地图')),
               PopupMenuItem(value: MapType.dark, child: Text('暗色地图')),
             ],
-          ),
-          IconButton(
-            tooltip: '地点搜索',
-            onPressed: _openSearch,
-            icon: const Icon(Icons.search),
           ),
           IconButton(
             tooltip: '足迹列表',
@@ -391,15 +345,111 @@ class _MapHomePageState extends State<MapHomePage> {
               places: _visits.length,
             ),
           ),
+          // 搜索与添加同权：左下角上下排列两个扩展按钮。
+          Positioned(
+            left: 16,
+            bottom: 16,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                FloatingActionButton.extended(
+                  heroTag: 'search-place',
+                  onPressed: _openSearch,
+                  icon: const Icon(Icons.search),
+                  label: const Text('搜索地点'),
+                ),
+                const SizedBox(height: 12),
+                FloatingActionButton.extended(
+                  heroTag: 'add-visit',
+                  onPressed: _addVisit,
+                  icon: const Icon(Icons.add_location_alt),
+                  label: const Text('添加足迹'),
+                ),
+              ],
+            ),
+          ),
         ],
-      ),
-      floatingActionButton: FloatingActionButton.extended(
-        onPressed: _addVisit,
-        icon: const Icon(Icons.add_location_alt),
-        label: const Text('添加足迹'),
       ),
     );
   }
+}
+
+///足迹详情卡：地图点 Marker 与列表页点整行共用。
+///行序：图标+名称 / 日期+城市 / 地址（缺则跳过）/ 位置记忆 / 照片。
+void showVisitDetail(BuildContext context, Visit visit) {
+  showModalBottomSheet<void>(
+    context: context,
+    isScrollControlled: true,
+    builder: (ctx) => SafeArea(
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.fromLTRB(20, 16, 20, 28),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Row(
+              children: [
+                Image(
+                  image: AssetImage(
+                    'assets/markers/marker_${visit.placeCategory.key}.png',
+                  ),
+                  width: 34,
+                  height: 34,
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    visit.title,
+                    style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w500),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 6),
+            Text(
+              <String>[
+                visit.date,
+                if (visit.city.isNotEmpty) visit.city,
+              ].join(' · '),
+              style: const TextStyle(color: Colors.grey, fontSize: 13),
+            ),
+            if (visit.address.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Icon(Icons.location_on_outlined, size: 16, color: Colors.grey),
+                  const SizedBox(width: 4),
+                  Expanded(
+                    child: Text(
+                      visit.address,
+                      style: const TextStyle(fontSize: 13),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+            if (visit.note.isNotEmpty) ...[
+              const SizedBox(height: 12),
+              Text(visit.note, style: const TextStyle(fontSize: 14)),
+            ],
+            const SizedBox(height: 16),
+            ...() {
+              final existing = visit.photos
+                  .where((p) => File(p).existsSync())
+                  .toList(growable: false);
+              if (existing.isEmpty) {
+                return const [
+                  Text('这条足迹没有上传照片', style: TextStyle(color: Colors.grey)),
+                ];
+              }
+              return [_PhotoGallery(paths: existing)];
+            }(),
+          ],
+        ),
+      ),
+    ),
+  );
 }
 
 class AddVisitPage extends StatefulWidget {
@@ -410,6 +460,7 @@ class AddVisitPage extends StatefulWidget {
     this.initialTitle = '',
     this.initialCity = '',
     this.initialNation = '',
+    this.initialAddress = '',
     this.initialOverseas = false,
   });
 
@@ -418,6 +469,7 @@ class AddVisitPage extends StatefulWidget {
   final String initialTitle;
   final String initialCity;
   final String initialNation;
+  final String initialAddress;
   final bool initialOverseas;
 
   @override
@@ -433,6 +485,8 @@ class _AddVisitPageState extends State<AddVisitPage> {
   PlaceCategory _category = PlaceCategory.scenic;
   late final TextEditingController _cityCtl;
   late final TextEditingController _nationCtl;
+  late final TextEditingController _addressCtl;
+  bool _recordAddress = true;
   final List<String> _photos = <String>[];
   bool _detecting = false;
   String _hint = '';
@@ -448,6 +502,8 @@ class _AddVisitPageState extends State<AddVisitPage> {
     );
     _cityCtl = TextEditingController(text: widget.initialCity);
     _nationCtl = TextEditingController(text: widget.initialNation);
+    _addressCtl = TextEditingController(text: widget.initialAddress);
+    _recordAddress = !widget.initialOverseas;
     // 首屏异步反推国家/城市（境外/境内点选都适用），不阻塞页面展示。
     WidgetsBinding.instance.addPostFrameCallback((_) => _autoDetectPlace());
   }
@@ -459,6 +515,7 @@ class _AddVisitPageState extends State<AddVisitPage> {
     _coordCtl.dispose();
     _cityCtl.dispose();
     _nationCtl.dispose();
+    _addressCtl.dispose();
     super.dispose();
   }
 
@@ -592,6 +649,7 @@ class _AddVisitPageState extends State<AddVisitPage> {
       category: _category.key,
       city: _cityCtl.text.trim(),
       nation: _nationCtl.text.trim(),
+      address: _recordAddress ? _addressCtl.text.trim() : '',
     ));
     if (!mounted) return;
     Navigator.of(context).pop(true);
@@ -637,7 +695,10 @@ class _AddVisitPageState extends State<AddVisitPage> {
           SwitchListTile(
             contentPadding: EdgeInsets.zero,
             value: _overseas,
-            onChanged: (value) => setState(() => _overseas = value),
+            onChanged: (value) => setState(() {
+              _overseas = value;
+              if (!value) _recordAddress = true;
+            }),
             title: const Text('境外地点'),
             subtitle: Text(_overseas
                 ? '按 WGS84 记录，可手动修改经纬度'
@@ -741,6 +802,25 @@ class _AddVisitPageState extends State<AddVisitPage> {
             ],
           ),
           const SizedBox(height: 12),
+          TextField(
+            controller: _addressCtl,
+            maxLines: 2,
+            decoration: InputDecoration(
+              labelText: '地址',
+              hintText: _overseas ? '选填' : '搜索地点时自动带入，可修改',
+              border: const OutlineInputBorder(),
+            ),
+          ),
+          if (!_overseas)
+            CheckboxListTile(
+              contentPadding: EdgeInsets.zero,
+              value: _recordAddress,
+              onChanged: (value) =>
+                  setState(() => _recordAddress = value ?? false),
+              title: const Text('记录地址'),
+              subtitle: const Text('取消勾选则保存足迹时不记录地址'),
+            ),
+          const SizedBox(height: 12),
           ListTile(
             contentPadding: EdgeInsets.zero,
             title: const Text('到访日期'),
@@ -751,7 +831,7 @@ class _AddVisitPageState extends State<AddVisitPage> {
           TextField(
             controller: _note,
             maxLines: 4,
-            decoration: const InputDecoration(labelText: '备注', border: OutlineInputBorder()),
+            decoration: const InputDecoration(labelText: '位置记忆', border: OutlineInputBorder()),
           ),
           const SizedBox(height: 12),
           OutlinedButton.icon(
@@ -894,15 +974,71 @@ class _RecordsPageState extends State<RecordsPage> {
               itemCount: _visits.length,
               itemBuilder: (_, i) {
                 final v = _visits[i];
+                final photos = v.photos
+                    .where((path) => File(path).existsSync())
+                    .take(5)
+                    .toList(growable: false);
                 return ListTile(
-                  title: Text(v.title),
-                  subtitle: Text(
-                    '${v.date} · ${v.placeCategory.label}${v.note.isEmpty ? '' : ' · ${v.note}'}',
+                  leading: Image(
+                    image: AssetImage(
+                      'assets/markers/marker_${v.placeCategory.key}.png',
+                    ),
+                    width: 34,
+                    height: 34,
                   ),
-                  onTap: () => Navigator.of(context).pop(v),
-                  trailing: IconButton(
-                    icon: const Icon(Icons.delete_outline),
-                    onPressed: () => _delete(v),
+                  title: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          v.title,
+                          style: const TextStyle(fontSize: 15),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                      if (photos.isNotEmpty) ...[
+                        const SizedBox(width: 6),
+                        SizedBox(
+                          width: 148,
+                          height: 30,
+                          child: ListView.separated(
+                            scrollDirection: Axis.horizontal,
+                            itemCount: photos.length,
+                            separatorBuilder: (_, __) => const SizedBox(width: 4),
+                            itemBuilder: (_, p) => ClipRRect(
+                              borderRadius: BorderRadius.circular(4),
+                              child: Image.file(
+                                File(photos[p]),
+                                width: 28,
+                                height: 30,
+                                fit: BoxFit.cover,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                  subtitle: Text(v.date, style: const TextStyle(fontSize: 11)),
+                  onTap: () => showVisitDetail(context, v),
+                  trailing: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      IconButton(
+                        tooltip: '在地图中查看',
+                        constraints: const BoxConstraints(minWidth: 40, minHeight: 40),
+                        padding: EdgeInsets.zero,
+                        icon: const Icon(Icons.send_outlined, size: 22),
+                        onPressed: () => Navigator.of(context).pop(v),
+                      ),
+                      IconButton(
+                        tooltip: '删除',
+                        constraints: const BoxConstraints(minWidth: 40, minHeight: 40),
+                        padding: EdgeInsets.zero,
+                        icon: const Icon(Icons.delete_outline, size: 22),
+                        onPressed: () => _delete(v),
+                      ),
+                    ],
                   ),
                 );
               },

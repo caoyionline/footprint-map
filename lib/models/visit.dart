@@ -32,6 +32,7 @@ class Visit {
   final String category; // PlaceCategory.key
   final String city; // 来自腾讯搜索结果 ad_info.city，用于统计覆盖城市
   final String nation; // 来自腾讯搜索结果 ad_info.nation，用于统计覆盖国家
+  final String address; // 详细地址，境内默认带入可勾选是否记录，境外选填
 
   const Visit({
     this.id,
@@ -45,6 +46,7 @@ class Visit {
     this.category = 'scenic',
     this.city = '',
     this.nation = '',
+    this.address = '',
   });
 
   bool get isOverseas => coordSystem == 'wgs84';
@@ -63,6 +65,7 @@ class Visit {
     String? category,
     String? city,
     String? nation,
+    String? address,
   }) =>
       Visit(
         id: id ?? this.id,
@@ -76,6 +79,7 @@ class Visit {
         category: category ?? this.category,
         city: city ?? this.city,
         nation: nation ?? this.nation,
+        address: address ?? this.address,
       );
 
   Map<String, Object?> toMap() => {
@@ -90,6 +94,7 @@ class Visit {
         'category': category,
         'city': city,
         'nation': nation,
+        'address': address,
       };
 
   factory Visit.fromMap(Map<String, Object?> map) => Visit(
@@ -107,5 +112,6 @@ class Visit {
         category: map['category'] as String? ?? 'scenic',
         city: map['city'] as String? ?? '',
         nation: map['nation'] as String? ?? '',
+        address: map['address'] as String? ?? '',
       );
 }

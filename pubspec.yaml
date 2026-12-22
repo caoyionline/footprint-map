@@ -1,7 +1,7 @@
 name: footprint_map
 description: 本地优先的旅行足迹 App：地图标记、日期备注、照片本地存储与地图图片导出
 publish_to: 'none'
-version: 0.2.1+7
+version: 0.2.2+8
 
 environment:
   sdk: '>=3.3.0 <4.0.0'

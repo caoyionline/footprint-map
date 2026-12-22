@@ -85,6 +85,7 @@ class BackupService {
             category: base.category,
             city: base.city,
             nation: base.nation,
+            address: base.address,
           ));
       count++;
     }

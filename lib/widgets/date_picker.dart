@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 
-/// 到访日期选择器：年份下拉 + 月份点选 + 该月小日历选日。
-/// 返回选中的日期，取消返回 null。
+/// 到访日期选择器：Material 风格弹窗。
+/// 顶部年份/月份两个下拉（月份显示英文缩写），下方日历点选「日」。
 Future<DateTime?> showVisitDatePicker({
   required BuildContext context,
   required DateTime initial,
@@ -11,6 +11,11 @@ Future<DateTime?> showVisitDatePicker({
     builder: (_) => _VisitDateDialog(initial: initial),
   );
 }
+
+const List<String> _monthAbbr = <String>[
+  'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+  'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+];
 
 class _VisitDateDialog extends StatefulWidget {
   const _VisitDateDialog({required this.initial});
@@ -45,7 +50,8 @@ class _VisitDateDialogState extends State<_VisitDateDialog> {
     });
   }
 
-  void _setMonth(int m) {
+  void _setMonth(int? m) {
+    if (m == null) return;
     setState(() {
       _month = m;
       if (_day > _daysInMonth) _day = _daysInMonth;
@@ -54,106 +60,110 @@ class _VisitDateDialogState extends State<_VisitDateDialog> {
 
   @override
   Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
     final now = DateTime.now();
     final years = List<int>.generate(now.year - 2000 + 1, (i) => now.year - i);
     if (!years.contains(_year)) years.insert(0, _year);
     final total = _leading + _daysInMonth;
     const weekdays = ['一', '二', '三', '四', '五', '六', '日'];
+    const dropdownStyle = TextStyle(fontSize: 16, fontWeight: FontWeight.w500);
 
     return AlertDialog(
       title: const Text('选择到访日期'),
-      contentPadding: const EdgeInsets.fromLTRB(20, 12, 20, 8),
+      contentPadding: EdgeInsets.zero,
       content: SizedBox(
         width: 336,
-        child: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Row(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            // 顶部选择区：年份 + 月份（英文缩写），与上一版日历的头部分区呼应。
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+              color: cs.surfaceContainerHighest,
+              child: Row(
                 children: [
-                  const Text('年份', style: TextStyle(fontSize: 14)),
-                  const SizedBox(width: 12),
                   DropdownButton<int>(
                     value: _year,
+                    style: dropdownStyle.copyWith(color: cs.onSurface),
+                    underline: const SizedBox.shrink(),
                     items: [
                       for (final y in years)
                         DropdownMenuItem<int>(value: y, child: Text('$y 年')),
                     ],
                     onChanged: _setYear,
                   ),
+                  const SizedBox(width: 12),
+                  DropdownButton<int>(
+                    value: _month,
+                    style: dropdownStyle.copyWith(color: cs.onSurface),
+                    underline: const SizedBox.shrink(),
+                    items: [
+                      for (var m = 1; m <= 12; m++)
+                        DropdownMenuItem<int>(value: m, child: Text(_monthAbbr[m - 1])),
+                    ],
+                    onChanged: _setMonth,
+                  ),
                 ],
               ),
-              const SizedBox(height: 10),
-              const Text('月份', style: TextStyle(fontSize: 14)),
-              const SizedBox(height: 6),
-              Wrap(
-                spacing: 6,
-                runSpacing: 6,
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 14, 12, 8),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  for (var m = 1; m <= 12; m++)
-                    SizedBox(
-                      width: 48,
-                      child: ChoiceChip(
-                        label: Text('$m月'),
-                        labelPadding: const EdgeInsets.symmetric(horizontal: 0),
-                        padding: EdgeInsets.zero,
-                        selected: _month == m,
-                        onSelected: (_) => _setMonth(m),
-                      ),
-                    ),
-                ],
-              ),
-              const SizedBox(height: 12),
-              Text('$_month 月', style: const TextStyle(fontSize: 14)),
-              const SizedBox(height: 4),
-              Row(
-                children: [
-                  for (final w in weekdays)
-                    Expanded(
-                      child: Center(
-                        child: Text(w, style: const TextStyle(fontSize: 12, color: Colors.grey)),
-                      ),
-                    ),
-                ],
-              ),
-              const SizedBox(height: 2),
-              GridView.builder(
-                shrinkWrap: true,
-                physics: const NeverScrollableScrollPhysics(),
-                gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                  crossAxisCount: 7,
-                  mainAxisSpacing: 2,
-                  crossAxisSpacing: 2,
-                  childAspectRatio: 1.15,
-                ),
-                itemCount: total,
-                itemBuilder: (ctx, i) {
-                  if (i < _leading) return const SizedBox.shrink();
-                  final day = i - _leading + 1;
-                  final selected = day == _day;
-                  return InkWell(
-                    borderRadius: BorderRadius.circular(8),
-                    onTap: () => setState(() => _day = day),
-                    child: Container(
-                      alignment: Alignment.center,
-                      decoration: BoxDecoration(
-                        color: selected ? Colors.red : Colors.transparent,
-                        borderRadius: BorderRadius.circular(8),
-                      ),
-                      child: Text(
-                        '$day',
-                        style: TextStyle(
-                          fontSize: 13,
-                          color: selected ? Colors.white : Colors.black87,
+                  Row(
+                    children: [
+                      for (final w in weekdays)
+                        Expanded(
+                          child: Center(
+                            child: Text(
+                              w,
+                              style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant),
+                            ),
+                          ),
                         ),
-                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 4),
+                  GridView.builder(
+                    shrinkWrap: true,
+                    physics: const NeverScrollableScrollPhysics(),
+                    gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                      crossAxisCount: 7,
+                      mainAxisSpacing: 2,
+                      crossAxisSpacing: 2,
+                      childAspectRatio: 1.15,
                     ),
-                  );
-                },
+                    itemCount: total,
+                    itemBuilder: (ctx, i) {
+                      if (i < _leading) return const SizedBox.shrink();
+                      final day = i - _leading + 1;
+                      final selected = day == _day;
+                      return InkWell(
+                        borderRadius: BorderRadius.circular(8),
+                        onTap: () => setState(() => _day = day),
+                        child: Container(
+                          alignment: Alignment.center,
+                          decoration: BoxDecoration(
+                            color: selected ? cs.primary : Colors.transparent,
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: Text(
+                            '$day',
+                            style: TextStyle(
+                              fontSize: 13,
+                              color: selected ? cs.onPrimary : cs.onSurface,
+                            ),
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                ],
               ),
-            ],
-          ),
+            ),
+          ],
         ),
       ),
       actions: [

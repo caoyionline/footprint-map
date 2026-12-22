@@ -19,7 +19,7 @@ class VisitDb {
     final path = p.join(dir.path, 'footprint.db');
     _db = await openDatabase(
       path,
-      version: 3,
+      version: 4,
       onCreate: (db, version) async {
         await db.execute('''
           CREATE TABLE visits (
@@ -33,7 +33,8 @@ class VisitDb {
             photos TEXT NOT NULL DEFAULT '',
             category TEXT NOT NULL DEFAULT 'scenic',
             city TEXT NOT NULL DEFAULT '',
-            nation TEXT NOT NULL DEFAULT ''
+            nation TEXT NOT NULL DEFAULT '',
+            address TEXT NOT NULL DEFAULT ''
           )
         ''');
       },
@@ -52,6 +53,11 @@ class VisitDb {
           );
           await db.execute(
             "ALTER TABLE visits ADD COLUMN nation TEXT NOT NULL DEFAULT ''",
+          );
+        }
+        if (oldVersion < 4) {
+          await db.execute(
+            "ALTER TABLE visits ADD COLUMN address TEXT NOT NULL DEFAULT ''",
           );
         }
       },

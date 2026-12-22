@@ -6,9 +6,9 @@ import '../models/visit.dart';
 class MarkerIcons {
   static final Map<String, BitmapDescriptor> _cache = {};
 
-  ///地图上的显示尺寸（逻辑点）。原图 96px 只作为高清源，真机上按 30pt 展示，
+  ///地图上的显示尺寸（逻辑点）。原图 96px 只作为高清源，真机上按 28pt 展示，
   ///避免标记盖住地图、多个足迹挨在一起时显得拥挤。
-  static const double mapSize = 30;
+  static const double mapSize = 28;
 
   static BitmapDescriptor icon(PlaceCategory category) {
     final key = category.key;

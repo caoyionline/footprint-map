@@ -28,14 +28,24 @@ class PhotoStore {
 
   Future<Directory> photoDir() => _photoDir();
 
+  ///iOS 首次调用系统多选图偶发返回空列表：仅本次进程内第一次选图自动重试一次，
+  ///避免用户首次选图“点了等于没点”。后续不再重试，防止取消时反复弹相册。
+  static bool _firstPickDone = false;
+
+  Future<List<XFile>> _pickMulti(ImagePicker picker) => picker.pickMultiImage(
+        maxWidth: 1280,
+        maxHeight: 1280,
+        imageQuality: 85,
+      );
+
   Future<List<String>> pickAndSave() async {
     final picker = ImagePicker();
     // 选图阶段先让系统做一次尺寸/质量压缩，减少后续重复编码成本。
-    final picked = await picker.pickMultiImage(
-      maxWidth: 1280,
-      maxHeight: 1280,
-      imageQuality: 85,
-    );
+    var picked = await _pickMulti(picker);
+    if (!_firstPickDone) {
+      _firstPickDone = true;
+      if (picked.isEmpty) picked = await _pickMulti(picker);
+    }
     if (picked.isEmpty) return <String>[];
 
     final dir = await _photoDir();

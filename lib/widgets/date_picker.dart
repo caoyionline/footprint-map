@@ -1,7 +1,8 @@
 import 'package:flutter/material.dart';
 
 /// 到访日期选择器：Material 风格弹窗。
-/// 顶部年份/月份两个下拉（月份显示英文缩写），下方日历点选「日」。
+/// 顶部年份下拉最多显示 5 行（可继续下滑），月份下拉按 3 列排布，
+/// 下方日历点选「日」。年份从手机当前年份动态生成，跨年自动出现新年份。
 Future<DateTime?> showVisitDatePicker({
   required BuildContext context,
   required DateTime initial,
@@ -30,6 +31,7 @@ class _VisitDateDialogState extends State<_VisitDateDialog> {
   late int _year;
   late int _month;
   late int _day;
+  final GlobalKey _monthKey = GlobalKey();
 
   @override
   void initState() {
@@ -58,6 +60,58 @@ class _VisitDateDialogState extends State<_VisitDateDialog> {
     });
   }
 
+  /// 月份下拉：弹出 3 列 × 4 行的网格，避免 12 行单列过长。
+  Future<void> _pickMonth() async {
+    final cs = Theme.of(context).colorScheme;
+    final box = _monthKey.currentContext?.findRenderObject() as RenderBox?;
+    Offset position = Offset.zero;
+    if (box != null) {
+      final topLeft = box.localToGlobal(Offset.zero);
+      position = Offset(topLeft.dx, topLeft.dy + box.size.height + 4);
+    }
+    final picked = await showMenu<int>(
+      context: context,
+      position: position,
+      elevation: 4,
+      items: [
+        PopupMenuItem<int>(
+          value: 0,
+          enabled: false,
+          child: SizedBox(
+            width: 216,
+            child: Wrap(
+              spacing: 4,
+              runSpacing: 4,
+              children: [
+                for (var m = 1; m <= 12; m++)
+                  InkWell(
+                    onTap: () => Navigator.of(context).pop(m),
+                    child: Container(
+                      width: 64,
+                      padding: const EdgeInsets.symmetric(vertical: 8),
+                      alignment: Alignment.center,
+                      decoration: BoxDecoration(
+                        color: m == _month ? cs.primary : Colors.transparent,
+                        borderRadius: BorderRadius.circular(6),
+                      ),
+                      child: Text(
+                        _monthAbbr[m - 1],
+                        style: TextStyle(
+                          fontSize: 13,
+                          color: m == _month ? cs.onPrimary : cs.onSurface,
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+    if (picked != null && picked >= 1 && picked <= 12) _setMonth(picked);
+  }
+
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
@@ -77,7 +131,7 @@ class _VisitDateDialogState extends State<_VisitDateDialog> {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            // 顶部选择区：年份 + 月份（英文缩写），与上一版日历的头部分区呼应。
+            // 顶部选择区：年份最多 5 行可下滑；月份 3 列网格。
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
               color: cs.surfaceContainerHighest,
@@ -85,6 +139,8 @@ class _VisitDateDialogState extends State<_VisitDateDialog> {
                 children: [
                   DropdownButton<int>(
                     value: _year,
+                    itemHeight: 40,
+                    menuMaxHeight: 200, // 5 行
                     style: dropdownStyle.copyWith(color: cs.onSurface),
                     underline: const SizedBox.shrink(),
                     items: [
@@ -94,15 +150,22 @@ class _VisitDateDialogState extends State<_VisitDateDialog> {
                     onChanged: _setYear,
                   ),
                   const SizedBox(width: 12),
-                  DropdownButton<int>(
-                    value: _month,
-                    style: dropdownStyle.copyWith(color: cs.onSurface),
-                    underline: const SizedBox.shrink(),
-                    items: [
-                      for (var m = 1; m <= 12; m++)
-                        DropdownMenuItem<int>(value: m, child: Text(_monthAbbr[m - 1])),
-                    ],
-                    onChanged: _setMonth,
+                  InkWell(
+                    key: _monthKey,
+                    onTap: _pickMonth,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 6),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            _monthAbbr[_month - 1],
+                            style: dropdownStyle.copyWith(color: cs.onSurface),
+                          ),
+                          Icon(Icons.arrow_drop_down, size: 20, color: cs.onSurfaceVariant),
+                        ],
+                      ),
+                    ),
                   ),
                 ],
               ),

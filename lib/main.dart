@@ -262,6 +262,7 @@ class _MapHomePageState extends State<MapHomePage> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
+        toolbarHeight: 48,
         title: Text.rich(
           TextSpan(
             text: '足迹地图',
@@ -347,8 +348,8 @@ class _MapHomePageState extends State<MapHomePage> {
           ),
           // 搜索与添加同权：左下角上下排列两个扩展按钮。
           Positioned(
-            left: 16,
-            bottom: 16,
+            right: 16,
+            bottom: 32,
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -528,8 +529,23 @@ class _AddVisitPageState extends State<AddVisitPage> {
   }
 
   Future<void> _pickPhotos() async {
-    final paths = await PhotoStore().pickAndSave();
-    if (paths.isNotEmpty && mounted) setState(() => _photos.addAll(paths));
+    try {
+      final paths = await PhotoStore().pickAndSave();
+      if (!mounted) return;
+      if (paths.isEmpty) {
+        // 首次调用系统选图偶发返回空列表：不再静默失败，明确提示用户重试。
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('未读取到照片，请重新选择')),
+        );
+        return;
+      }
+      setState(() => _photos.addAll(paths));
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('选择照片失败：$e')),
+      );
+    }
   }
 
   /// 解析"纬度, 经度"输入框，兼容中英文逗号/顿号/空格分隔与方向文字。
@@ -649,7 +665,8 @@ class _AddVisitPageState extends State<AddVisitPage> {
       category: _category.key,
       city: _cityCtl.text.trim(),
       nation: _nationCtl.text.trim(),
-      address: _recordAddress ? _addressCtl.text.trim() : '',
+      // 境外地址是选填项，不受境内「记录地址」勾选框影响。
+      address: _overseas || _recordAddress ? _addressCtl.text.trim() : '',
     ));
     if (!mounted) return;
     Navigator.of(context).pop(true);
@@ -934,6 +951,38 @@ class _PhotoGalleryState extends State<_PhotoGallery> {
   }
 }
 
+///列表页纸飞机：线条折纸造型，与垃圾桶同为描边风格。
+class _PaperPlanePainter extends CustomPainter {
+  const _PaperPlanePainter({required this.color});
+
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()
+      ..color = color
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.6
+      ..strokeJoin = StrokeJoin.round
+      ..strokeCap = StrokeCap.round;
+    final w = size.width;
+    final h = size.height;
+    final path = Path()
+      ..moveTo(w * 0.96, h * 0.06)
+      ..lineTo(w * 0.06, h * 0.46)
+      ..lineTo(w * 0.42, h * 0.62)
+      ..lineTo(w * 0.60, h * 0.96)
+      ..lineTo(w * 0.96, h * 0.06)
+      ..moveTo(w * 0.42, h * 0.62)
+      ..lineTo(w * 0.96, h * 0.06);
+    canvas.drawPath(path, paint);
+  }
+
+  @override
+  bool shouldRepaint(covariant _PaperPlanePainter oldDelegate) =>
+      oldDelegate.color != color;
+}
+
 class RecordsPage extends StatefulWidget {
   const RecordsPage({super.key});
 
@@ -976,15 +1025,18 @@ class _RecordsPageState extends State<RecordsPage> {
                 final v = _visits[i];
                 final photos = v.photos
                     .where((path) => File(path).existsSync())
-                    .take(5)
+                    .take(3)
                     .toList(growable: false);
+                final cs = Theme.of(context).colorScheme;
                 return ListTile(
+                  contentPadding: const EdgeInsets.only(left: 16, right: 8),
+                  horizontalTitleGap: 8,
                   leading: Image(
                     image: AssetImage(
                       'assets/markers/marker_${v.placeCategory.key}.png',
                     ),
-                    width: 34,
-                    height: 34,
+                    width: 30,
+                    height: 30,
                   ),
                   title: Row(
                     children: [
@@ -999,7 +1051,7 @@ class _RecordsPageState extends State<RecordsPage> {
                       if (photos.isNotEmpty) ...[
                         const SizedBox(width: 6),
                         SizedBox(
-                          width: 148,
+                          width: 86,
                           height: 30,
                           child: ListView.separated(
                             scrollDirection: Axis.horizontal,
@@ -1009,7 +1061,7 @@ class _RecordsPageState extends State<RecordsPage> {
                               borderRadius: BorderRadius.circular(4),
                               child: Image.file(
                                 File(photos[p]),
-                                width: 28,
+                                width: 26,
                                 height: 30,
                                 fit: BoxFit.cover,
                               ),
@@ -1024,19 +1076,41 @@ class _RecordsPageState extends State<RecordsPage> {
                   trailing: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      IconButton(
-                        tooltip: '在地图中查看',
-                        constraints: const BoxConstraints(minWidth: 40, minHeight: 40),
-                        padding: EdgeInsets.zero,
-                        icon: const Icon(Icons.send_outlined, size: 22),
-                        onPressed: () => Navigator.of(context).pop(v),
+                      Tooltip(
+                        message: '在地图中查看',
+                        child: InkWell(
+                          onTap: () => Navigator.of(context).pop(v),
+                          child: Container(
+                            width: 36,
+                            height: 36,
+                            alignment: Alignment.center,
+                            decoration: BoxDecoration(
+                              shape: BoxShape.circle,
+                              border: Border.all(color: cs.outlineVariant),
+                            ),
+                            child: CustomPaint(
+                              size: const Size(20, 20),
+                              painter: _PaperPlanePainter(color: cs.onSurfaceVariant),
+                            ),
+                          ),
+                        ),
                       ),
-                      IconButton(
-                        tooltip: '删除',
-                        constraints: const BoxConstraints(minWidth: 40, minHeight: 40),
-                        padding: EdgeInsets.zero,
-                        icon: const Icon(Icons.delete_outline, size: 22),
-                        onPressed: () => _delete(v),
+                      const SizedBox(width: 4),
+                      Tooltip(
+                        message: '删除',
+                        child: InkWell(
+                          onTap: () => _delete(v),
+                          child: Container(
+                            width: 36,
+                            height: 36,
+                            alignment: Alignment.center,
+                            decoration: BoxDecoration(
+                              shape: BoxShape.circle,
+                              border: Border.all(color: cs.outlineVariant),
+                            ),
+                            child: Icon(Icons.delete_outline, size: 20, color: cs.onSurfaceVariant),
+                          ),
+                        ),
                       ),
                     ],
                   ),

@@ -64,10 +64,19 @@ class _VisitDateDialogState extends State<_VisitDateDialog> {
   Future<void> _pickMonth() async {
     final cs = Theme.of(context).colorScheme;
     final box = _monthKey.currentContext?.findRenderObject() as RenderBox?;
-    Offset position = Offset.zero;
-    if (box != null) {
-      final topLeft = box.localToGlobal(Offset.zero);
-      position = Offset(topLeft.dx, topLeft.dy + box.size.height + 4);
+    final overlayBox = Overlay.of(context).context.findRenderObject() as RenderBox?;
+    var position = const RelativeRect.fromLTRB(0, 0, 0, 0);
+    if (box != null && overlayBox != null) {
+      final anchor = box.localToGlobal(
+        Offset(0, box.size.height + 4),
+        ancestor: overlayBox,
+      );
+      position = RelativeRect.fromLTRB(
+        anchor.dx,
+        anchor.dy,
+        overlayBox.size.width - anchor.dx,
+        overlayBox.size.height - anchor.dy,
+      );
     }
     final picked = await showMenu<int>(
       context: context,

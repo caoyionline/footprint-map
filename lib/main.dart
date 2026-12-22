@@ -60,7 +60,7 @@ class _MapHomePageState extends State<MapHomePage> {
   String _pickedCity = '';
   String _pickedNation = '';
   LatLng _center = const LatLng(31.2304, 121.4737);
-  MapType _mapType = MapType.normal;
+  MapType _mapType = MapType.satellite;
 
   @override
   void initState() {
@@ -153,25 +153,17 @@ class _MapHomePageState extends State<MapHomePage> {
                 Text(visit.note, style: const TextStyle(fontSize: 14)),
               ],
               const SizedBox(height: 16),
-              if (visit.photos.isEmpty)
-                const Text('这条足迹没有上传照片', style: TextStyle(color: Colors.grey))
-              else
-                ...visit.photos.map((path) {
-                  final file = File(path);
-                  if (!file.existsSync()) return const SizedBox.shrink();
-                  return Padding(
-                    padding: const EdgeInsets.only(bottom: 10),
-                    child: ClipRRect(
-                      borderRadius: BorderRadius.circular(8),
-                      child: Image.file(
-                        file,
-                        width: double.infinity,
-                        height: 220,
-                        fit: BoxFit.cover,
-                      ),
-                    ),
-                  );
-                }),
+              ...() {
+                final existing = visit.photos
+                    .where((p) => File(p).existsSync())
+                    .toList(growable: false);
+                if (existing.isEmpty) {
+                  return const [
+                    Text('这条足迹没有上传照片', style: TextStyle(color: Colors.grey)),
+                  ];
+                }
+                return [_PhotoGallery(paths: existing)];
+              }(),
             ],
           ),
         ),
@@ -378,6 +370,7 @@ class _MapHomePageState extends State<MapHomePage> {
             child: _CoverageBadge(
               countries: _coverage.countries,
               cities: _coverage.cities,
+              places: _visits.length,
             ),
           ),
         ],
@@ -609,19 +602,19 @@ class _AddVisitPageState extends State<AddVisitPage> {
                   onTap: () => setState(() => _category = c),
                   child: AnimatedContainer(
                     duration: const Duration(milliseconds: 150),
-                    padding: const EdgeInsets.all(6),
+                    padding: const EdgeInsets.all(5),
                     decoration: BoxDecoration(
                       color: _category == c ? Colors.teal.withOpacity(0.12) : Colors.transparent,
                       border: Border.all(
                         color: _category == c ? Colors.teal : Colors.grey.shade300,
                         width: _category == c ? 2 : 1,
                       ),
-                      borderRadius: BorderRadius.circular(12),
+                      borderRadius: BorderRadius.circular(10),
                     ),
                     child: Image(
                       image: AssetImage('assets/markers/marker_${c.key}.png'),
-                      width: 40,
-                      height: 40,
+                      width: 30,
+                      height: 30,
                     ),
                   ),
                 ),
@@ -781,6 +774,73 @@ class _AddVisitPageState extends State<AddVisitPage> {
   }
 }
 
+///足迹详情里的照片浏览：左右手动滑动翻页，保留照片原始宽高比，不裁切不变形。
+class _PhotoGallery extends StatefulWidget {
+  const _PhotoGallery({required this.paths});
+
+  final List<String> paths;
+
+  @override
+  State<_PhotoGallery> createState() => _PhotoGalleryState();
+}
+
+class _PhotoGalleryState extends State<_PhotoGallery> {
+  final PageController _controller = PageController();
+  int _current = 0;
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final total = widget.paths.length;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        SizedBox(
+          height: 320,
+          child: PageView.builder(
+            controller: _controller,
+            itemCount: total,
+            onPageChanged: (i) => setState(() => _current = i),
+            itemBuilder: (_, i) => Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 2),
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(8),
+                child: Container(
+                  color: Colors.black12,
+                  alignment: Alignment.center,
+                  // contain：完整显示照片，竖版保持竖版，不拉伸不裁切。
+                  child: Image.file(
+                    File(widget.paths[i]),
+                    fit: BoxFit.contain,
+                    width: double.infinity,
+                    height: double.infinity,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+        if (total > 1) ...[
+          const SizedBox(height: 8),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Text('${_current + 1} / $total',
+                  style: const TextStyle(fontSize: 12, color: Colors.grey)),
+            ],
+          ),
+        ],
+      ],
+    );
+  }
+}
+
 class RecordsPage extends StatefulWidget {
   const RecordsPage({super.key});
 
@@ -838,12 +898,17 @@ class _RecordsPageState extends State<RecordsPage> {
   }
 }
 
-///地图左上角的覆盖统计徽标：足迹覆盖多少个国家、多少个城市。
+///地图左上角的统计徽标：地点总数 + 覆盖国家/城市数。
 class _CoverageBadge extends StatelessWidget {
-  const _CoverageBadge({required this.countries, required this.cities});
+  const _CoverageBadge({
+    required this.countries,
+    required this.cities,
+    required this.places,
+  });
 
   final int countries;
   final int cities;
+  final int places;
 
   @override
   Widget build(BuildContext context) {
@@ -851,21 +916,37 @@ class _CoverageBadge extends StatelessWidget {
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
       decoration: BoxDecoration(
         color: Colors.white.withOpacity(0.92),
-        borderRadius: BorderRadius.circular(20),
+        borderRadius: BorderRadius.circular(16),
         boxShadow: const [
           BoxShadow(color: Color(0x22000000), blurRadius: 6, offset: Offset(0, 2)),
         ],
       ),
-      child: Row(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
         children: [
-          const Icon(Icons.public, size: 16, color: Colors.red),
-          const SizedBox(width: 4),
-          Text('$countries 国', style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w500)),
-          const SizedBox(width: 10),
-          const Icon(Icons.location_city, size: 16, color: Colors.red),
-          const SizedBox(width: 4),
-          Text('$cities 城', style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w500)),
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(Icons.place, size: 16, color: Colors.red),
+              const SizedBox(width: 4),
+              Text('$places 个地点',
+                  style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
+            ],
+          ),
+          const SizedBox(height: 4),
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(Icons.public, size: 14, color: Colors.red),
+              const SizedBox(width: 3),
+              Text('$countries 国', style: const TextStyle(fontSize: 12, color: Colors.black54)),
+              const SizedBox(width: 8),
+              const Icon(Icons.location_city, size: 14, color: Colors.red),
+              const SizedBox(width: 3),
+              Text('$cities 城', style: const TextStyle(fontSize: 12, color: Colors.black54)),
+            ],
+          ),
         ],
       ),
     );

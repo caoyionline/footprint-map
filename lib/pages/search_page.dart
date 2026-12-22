@@ -178,7 +178,7 @@ class _SearchPageState extends State<SearchPage> {
                         child: TextField(
                           controller: _keyword,
                           decoration: const InputDecoration(
-                            labelText: '输入地点关键词（如 温州博物馆）',
+                            labelText: '输入地点关键词',
                             border: OutlineInputBorder(),
                           ),
                           onSubmitted: (_) => _doSearch(),

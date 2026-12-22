@@ -17,6 +17,7 @@ import 'services/map_export.dart';
 import 'services/marker_icons.dart';
 import 'services/poi_search.dart';
 import 'services/reverse_geocode.dart';
+import 'widgets/date_picker.dart';
 import 'widgets/option_picker.dart';
 
 /// 粗判坐标是否在中国大陆范围外，用于默认切换境内/境外坐标模式。
@@ -233,8 +234,8 @@ class _MapHomePageState extends State<MapHomePage> {
   }
 
   Future<void> _openSearch() async {
-    final result = await Navigator.of(context).push<PoiResult>(
-      MaterialPageRoute<PoiResult>(
+    final outcome = await Navigator.of(context).push<SearchOutcome>(
+      MaterialPageRoute<SearchOutcome>(
         builder: (_) => SearchPage(
               lat: _center.latitude,
               lng: _center.longitude,
@@ -242,7 +243,24 @@ class _MapHomePageState extends State<MapHomePage> {
             ),
       ),
     );
-    if (result == null) return;
+    if (outcome == null) return;
+    final result = outcome.poi;
+    // 境外：跳过地图选点（境外卫星图模糊），直接打开添加足迹页
+    if (outcome.addDirect) {
+      final saved = await Navigator.of(context).push<bool>(
+        MaterialPageRoute<bool>(
+          builder: (_) => AddVisitPage(
+                lat: result.lat,
+                lng: result.lng,
+                initialTitle: result.title,
+                initialOverseas: true,
+              ),
+        ),
+      );
+      if (saved == true) await _reload();
+      return;
+    }
+    // 境内：照旧移到选点位置并预填，由用户点「添加足迹」继续
     final target = LatLng(result.lat, result.lng);
     _controller?.moveCamera(
       CameraUpdate.newLatLngZoom(target, 16),
@@ -446,12 +464,7 @@ class _AddVisitPageState extends State<AddVisitPage> {
 
   Future<void> _pickDate() async {
     final initial = DateFormat('yyyy-MM-dd').parse(_date);
-    final picked = await showDatePicker(
-      context: context,
-      initialDate: initial,
-      firstDate: DateTime(2000),
-      lastDate: DateTime.now(),
-    );
+    final picked = await showVisitDatePicker(context: context, initial: initial);
     if (picked != null) {
       setState(() => _date = DateFormat('yyyy-MM-dd').format(picked));
     }
@@ -665,7 +678,7 @@ class _AddVisitPageState extends State<AddVisitPage> {
                 child: TextField(
                   controller: _cityCtl,
                   decoration: const InputDecoration(
-                    labelText: '城市（统计用）',
+                    labelText: '城市',
                     border: OutlineInputBorder(),
                   ),
                 ),
@@ -676,7 +689,7 @@ class _AddVisitPageState extends State<AddVisitPage> {
                   onTap: _pickNation,
                   child: InputDecorator(
                     decoration: const InputDecoration(
-                      labelText: '国家（统计用）',
+                      labelText: '国家',
                       border: OutlineInputBorder(),
                     ),
                     child: Row(

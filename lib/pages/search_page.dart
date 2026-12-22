@@ -2,6 +2,16 @@ import 'package:flutter/material.dart';
 
 import '../services/poi_search.dart';
 
+/// 搜索页返回给主页的结果。
+/// addDirect=false：境内选点，主页把地图移到该点；
+/// addDirect=true：境外直接打卡，主页直接打开添加足迹页，不经过地图选点。
+class SearchOutcome {
+  const SearchOutcome(this.poi, {this.addDirect = false});
+
+  final PoiResult poi;
+  final bool addDirect;
+}
+
 class SearchPage extends StatefulWidget {
   const SearchPage({
     super.key,
@@ -20,6 +30,11 @@ class SearchPage extends StatefulWidget {
 
 class _SearchPageState extends State<SearchPage> {
   final _keyword = TextEditingController();
+  // 境外内嵌输入：地点名称 + 纬度 + 经度（不再弹小框）
+  final _overseasTitle = TextEditingController();
+  final _overseasLat = TextEditingController();
+  final _overseasLng = TextEditingController();
+  String? _overseasError;
   List<PoiResult> _results = <PoiResult>[];
   bool _loading = false;
   String? _error;
@@ -30,13 +45,21 @@ class _SearchPageState extends State<SearchPage> {
   void initState() {
     super.initState();
     _overseas = widget.overseas;
+    // 预填当前位置坐标，境外时可直接修改
+    _overseasLat.text = widget.lat.toStringAsFixed(6);
+    _overseasLng.text = widget.lng.toStringAsFixed(6);
+  }
+
+  @override
+  void dispose() {
+    _keyword.dispose();
+    _overseasTitle.dispose();
+    _overseasLat.dispose();
+    _overseasLng.dispose();
+    super.dispose();
   }
 
   Future<void> _doSearch() async {
-    if (_overseas) {
-      setState(() => _error = '境外地点请用下方「手动输入坐标」添加足迹');
-      return;
-    }
     final text = _keyword.text.trim();
     if (text.isEmpty) return;
     setState(() {
@@ -62,13 +85,14 @@ class _SearchPageState extends State<SearchPage> {
     }
   }
 
+  /// 境内：手动输入坐标弹框（保留原逻辑）
   Future<void> _manualInput() async {
     final titleCtl = TextEditingController();
     final latCtl = TextEditingController(text: widget.lat.toStringAsFixed(6));
     final lngCtl = TextEditingController(text: widget.lng.toStringAsFixed(6));
     String? message;
 
-    final result = await showDialog<PoiResult>(
+    final result = await showDialog<SearchOutcome>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDialogState) => AlertDialog(
@@ -79,7 +103,7 @@ class _SearchPageState extends State<SearchPage> {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 const Text(
-                  '可在当地地图 App 长按地点取经纬度后填入。境外坐标按 WGS84 记录。',
+                  '可在当地地图 App 长按地点取经纬度后填入。',
                   style: TextStyle(fontSize: 12, color: Colors.grey),
                 ),
                 const SizedBox(height: 12),
@@ -133,7 +157,7 @@ class _SearchPageState extends State<SearchPage> {
                 }
                 Navigator.pop(
                   ctx,
-                  PoiResult(title: name, address: '手动输入 · WGS84', lat: lat, lng: lng),
+                  SearchOutcome(PoiResult(title: name, address: '手动输入', lat: lat, lng: lng)),
                 );
               },
               child: const Text('使用此坐标'),
@@ -144,6 +168,28 @@ class _SearchPageState extends State<SearchPage> {
     );
 
     if (result != null && mounted) Navigator.of(context).pop(result);
+  }
+
+  /// 境外：内嵌输入后点「添加足迹」，直接带着名称/坐标进添加页
+  void _directAdd() {
+    final name = _overseasTitle.text.trim();
+    final lat = double.tryParse(_overseasLat.text.trim());
+    final lng = double.tryParse(_overseasLng.text.trim());
+    if (name.isEmpty) {
+      setState(() => _overseasError = '请填写地点名称');
+      return;
+    }
+    if (lat == null || lng == null) {
+      setState(() => _overseasError = '经纬度格式不正确');
+      return;
+    }
+    setState(() => _overseasError = null);
+    Navigator.of(context).pop(
+      SearchOutcome(
+        PoiResult(title: name, address: '手动输入 · WGS84', lat: lat, lng: lng),
+        addDirect: true,
+      ),
+    );
   }
 
   @override
@@ -164,11 +210,12 @@ class _SearchPageState extends State<SearchPage> {
                     _overseas = value;
                     _results = <PoiResult>[];
                     _error = null;
+                    _overseasError = null;
                   }),
-                  title: const Text('境外地点'),
+                  title: Text(_overseas ? '境外地点' : '境内地点'),
                   subtitle: Text(_overseas
-                      ? '境外用下方「手动输入坐标」添加足迹'
-                      : '境内可在全国范围搜索地点'),
+                      ? '用下方（手动输入坐标）添加足迹'
+                      : '可在全国范围内搜索地点'),
                 ),
                 const SizedBox(height: 8),
                 if (!_overseas) ...[
@@ -192,12 +239,73 @@ class _SearchPageState extends State<SearchPage> {
                     ],
                   ),
                   const SizedBox(height: 8),
+                  OutlinedButton.icon(
+                    onPressed: _manualInput,
+                    icon: const Icon(Icons.edit_location_alt_outlined),
+                    label: const Text('手动输入坐标'),
+                  ),
+                ] else ...[
+                  // 境外：名称 + 坐标直接融进页面
+                  const Text(
+                    '可在当地地图 App 长按地点取经纬度后填入。境外坐标按 WGS84 记录。',
+                    style: TextStyle(fontSize: 12, color: Colors.grey),
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: _overseasTitle,
+                    decoration: const InputDecoration(
+                      labelText: '地点名称',
+                      border: OutlineInputBorder(),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: _overseasLat,
+                          keyboardType: const TextInputType.numberWithOptions(decimal: true, signed: true),
+                          decoration: const InputDecoration(
+                            labelText: '纬度 latitude',
+                            border: OutlineInputBorder(),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: TextField(
+                          controller: _overseasLng,
+                          keyboardType: const TextInputType.numberWithOptions(decimal: true, signed: true),
+                          decoration: const InputDecoration(
+                            labelText: '经度 longitude',
+                            border: OutlineInputBorder(),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  if (_overseasError != null)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 8),
+                      child: Text(_overseasError!,
+                          style: const TextStyle(color: Colors.red, fontSize: 12)),
+                    ),
+                  const SizedBox(height: 10),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.end,
+                    children: [
+                      TextButton(
+                        onPressed: () => Navigator.of(context).pop(),
+                        child: const Text('取消'),
+                      ),
+                      const SizedBox(width: 8),
+                      FilledButton(
+                        onPressed: _directAdd,
+                        child: const Text('添加足迹'),
+                      ),
+                    ],
+                  ),
                 ],
-                OutlinedButton.icon(
-                  onPressed: _manualInput,
-                  icon: const Icon(Icons.edit_location_alt_outlined),
-                  label: Text(_overseas ? '手动输入境外坐标' : '手动输入坐标'),
-                ),
               ],
             ),
           ),
@@ -209,14 +317,14 @@ class _SearchPageState extends State<SearchPage> {
             ),
           Expanded(
             child: _results.isEmpty
-                ? const Center(child: Text('搜索地点，或手动输入坐标'))
+                ? Center(child: Text(_overseas ? '填写名称与坐标后添加足迹' : '搜索地点，或手动输入坐标'))
                 : ListView.separated(
                     itemCount: _results.length,
                     separatorBuilder: (_, __) => const Divider(height: 1, indent: 12),
                     itemBuilder: (_, i) {
                       final r = _results[i];
                       return InkWell(
-                        onTap: () => Navigator.of(context).pop(r),
+                        onTap: () => Navigator.of(context).pop(SearchOutcome(r)),
                         child: Padding(
                           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
                           child: Row(

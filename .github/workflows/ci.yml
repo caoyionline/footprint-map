@@ -10,7 +10,7 @@ on:
 jobs:
   build:
     # 单一新机型池，避免多 job 同时排队加剧拥堵；iOS 真机 App 在 Intel Mac 上交叉编译产物一致。
-    runs-on: macos-26
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
 

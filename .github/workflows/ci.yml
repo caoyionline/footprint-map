@@ -9,12 +9,8 @@ on:
 
 jobs:
   build:
-    # 多机型同时排队，避开单一 macOS runner 池拥堵；任一机型的产物都一致可用。
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-26-intel, macos-26, xcode-27, macos-15-intel]
-    runs-on: ${{ matrix.os }}
+    # 单一新机型池，避免多 job 同时排队加剧拥堵；iOS 真机 App 在 Intel Mac 上交叉编译产物一致。
+    runs-on: macos-26-intel
     steps:
       - uses: actions/checkout@v4
 
@@ -144,6 +140,6 @@ jobs:
       - name: Upload IPA artifact
         uses: actions/upload-artifact@v4
         with:
-          name: footprint-${{ steps.package.outputs.version }}-unsigned-ipa-${{ matrix.os }}
+          name: footprint-${{ steps.package.outputs.version }}-unsigned-ipa
           path: build/ios/ipa/*.ipa
           if-no-files-found: error

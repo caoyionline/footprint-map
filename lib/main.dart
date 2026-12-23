@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
@@ -105,7 +106,16 @@ class _MapHomePageState extends State<MapHomePage> {
           position: LatLng(v.lat, v.lng),
           icon: MarkerIcons.iconFor(v.category),
           infoWindow: InfoWindow(title: v.title, snippet: v.date),
-          onTap: () => showVisitDetail(context, v),
+          onTap: () => showVisitDetail(
+            context,
+            v,
+            onEdit: () async {
+              final edited = await Navigator.of(context).push<bool>(
+                MaterialPageRoute<bool>(builder: (_) => AddVisitPage(editing: v)),
+              );
+              if (edited == true) _reload();
+            },
+          ),
         ),
     };
     if (_picked != null) {
@@ -262,7 +272,7 @@ class _MapHomePageState extends State<MapHomePage> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        toolbarHeight: 48,
+        toolbarHeight: 44,
         title: Text.rich(
           TextSpan(
             text: '足迹地图',
@@ -377,7 +387,7 @@ class _MapHomePageState extends State<MapHomePage> {
 
 ///足迹详情卡：地图点 Marker 与列表页点整行共用。
 ///行序：图标+名称 / 日期+城市 / 地址（缺则跳过）/ 位置记忆 / 照片。
-void showVisitDetail(BuildContext context, Visit visit) {
+void showVisitDetail(BuildContext context, Visit visit, {VoidCallback? onEdit}) {
   showModalBottomSheet<void>(
     context: context,
     isScrollControlled: true,
@@ -404,6 +414,35 @@ void showVisitDetail(BuildContext context, Visit visit) {
                     style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w500),
                   ),
                 ),
+                if (onEdit != null) ...[
+                  const SizedBox(width: 8),
+                  Tooltip(
+                    message: '编辑足迹',
+                    child: InkWell(
+                      onTap: () {
+                        Navigator.of(ctx).pop();
+                        onEdit();
+                      },
+                      child: Container(
+                        width: 36,
+                        height: 36,
+                        alignment: Alignment.center,
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          border: Border.all(
+                            color: Theme.of(ctx).colorScheme.outlineVariant,
+                          ),
+                        ),
+                        child: CustomPaint(
+                          size: const Size(18, 18),
+                          painter: _PencilPainter(
+                            color: Theme.of(ctx).colorScheme.onSurfaceVariant,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
               ],
             ),
             const SizedBox(height: 6),
@@ -456,13 +495,14 @@ void showVisitDetail(BuildContext context, Visit visit) {
 class AddVisitPage extends StatefulWidget {
   const AddVisitPage({
     super.key,
-    required this.lat,
-    required this.lng,
+    this.lat = 0,
+    this.lng = 0,
     this.initialTitle = '',
     this.initialCity = '',
     this.initialNation = '',
     this.initialAddress = '',
     this.initialOverseas = false,
+    this.editing,
   });
 
   final double lat;
@@ -472,6 +512,8 @@ class AddVisitPage extends StatefulWidget {
   final String initialNation;
   final String initialAddress;
   final bool initialOverseas;
+  ///非空时进入「编辑足迹」模式，所有输入框预填该记录内容。
+  final Visit? editing;
 
   @override
   State<AddVisitPage> createState() => _AddVisitPageState();
@@ -495,18 +537,27 @@ class _AddVisitPageState extends State<AddVisitPage> {
   @override
   void initState() {
     super.initState();
-    _date = DateFormat('yyyy-MM-dd').format(DateTime.now());
-    _title.text = widget.initialTitle;
-    _overseas = widget.initialOverseas;
+    final editing = widget.editing;
+    _date = editing?.date ?? DateFormat('yyyy-MM-dd').format(DateTime.now());
+    _title.text = editing?.title ?? widget.initialTitle;
+    _overseas = editing != null ? editing.isOverseas : widget.initialOverseas;
+    if (editing != null) _category = editing.placeCategory;
     _coordCtl = TextEditingController(
-      text: '${widget.lat.toStringAsFixed(5)}, ${widget.lng.toStringAsFixed(5)}',
+      text: '${(editing?.lat ?? widget.lat).toStringAsFixed(5)}, '
+          '${(editing?.lng ?? widget.lng).toStringAsFixed(5)}',
     );
-    _cityCtl = TextEditingController(text: widget.initialCity);
-    _nationCtl = TextEditingController(text: widget.initialNation);
-    _addressCtl = TextEditingController(text: widget.initialAddress);
-    _recordAddress = !widget.initialOverseas;
-    // 首屏异步反推国家/城市（境外/境内点选都适用），不阻塞页面展示。
-    WidgetsBinding.instance.addPostFrameCallback((_) => _autoDetectPlace());
+    _cityCtl = TextEditingController(text: editing?.city ?? widget.initialCity);
+    _nationCtl = TextEditingController(text: editing?.nation ?? widget.initialNation);
+    _addressCtl = TextEditingController(text: editing?.address ?? widget.initialAddress);
+    _note.text = editing?.note ?? '';
+    if (editing != null) {
+      _photos.addAll(editing.photos.where((path) => File(path).existsSync()));
+    }
+    _recordAddress = !_overseas;
+    // 新增足迹首屏异步反推国家/城市；编辑模式保留已有内容，不自动覆盖。
+    if (editing == null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _autoDetectPlace());
+    }
   }
 
   @override
@@ -641,8 +692,8 @@ class _AddVisitPageState extends State<AddVisitPage> {
       );
       return;
     }
-    double lat = widget.lat;
-    double lng = widget.lng;
+    double lat = widget.editing?.lat ?? widget.lat;
+    double lng = widget.editing?.lng ?? widget.lng;
     if (_overseas) {
       final coord = _parseCoord();
       if (coord == null) {
@@ -654,7 +705,8 @@ class _AddVisitPageState extends State<AddVisitPage> {
       lat = coord.lat;
       lng = coord.lng;
     }
-    await VisitDb().insert(Visit(
+    final visit = Visit(
+      id: widget.editing?.id,
       title: title,
       date: _date,
       note: _note.text.trim(),
@@ -667,7 +719,16 @@ class _AddVisitPageState extends State<AddVisitPage> {
       nation: _nationCtl.text.trim(),
       // 境外地址是选填项，不受境内「记录地址」勾选框影响。
       address: _overseas || _recordAddress ? _addressCtl.text.trim() : '',
-    ));
+    );
+    if (widget.editing == null) {
+      await VisitDb().insert(visit);
+    } else {
+      await VisitDb().update(visit);
+      // 只删除从记录里移除的 App 文档内照片副本，绝不触碰手机相册源文件。
+      for (final path in widget.editing!.photos) {
+        if (!_photos.contains(path)) await PhotoStore().remove(path);
+      }
+    }
     if (!mounted) return;
     Navigator.of(context).pop(true);
   }
@@ -675,7 +736,7 @@ class _AddVisitPageState extends State<AddVisitPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('添加足迹')),
+      appBar: AppBar(title: Text(widget.editing == null ? '添加足迹' : '编辑足迹')),
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
@@ -716,10 +777,10 @@ class _AddVisitPageState extends State<AddVisitPage> {
               _overseas = value;
               if (!value) _recordAddress = true;
             }),
-            title: const Text('境外地点'),
+            title: Text(_overseas ? '境外地点' : '境内地点'),
             subtitle: Text(_overseas
-                ? '按 WGS84 记录，可手动修改经纬度'
-                : '按 GCJ-02 记录（中国大陆）'),
+                ? '可手动修改十进制经纬度'
+                : '中国 · 可在全国范围内搜索'),
           ),
           const SizedBox(height: 8),
           if (_overseas) ...[
@@ -870,9 +931,30 @@ class _AddVisitPageState extends State<AddVisitPage> {
                 scrollDirection: Axis.horizontal,
                 itemCount: _photos.length,
                 separatorBuilder: (_, __) => const SizedBox(width: 8),
-                itemBuilder: (_, i) => ClipRRect(
-                  borderRadius: BorderRadius.circular(6),
-                  child: Image.file(File(_photos[i]), width: 72, height: 72, fit: BoxFit.cover),
+                itemBuilder: (_, i) => Stack(
+                  children: [
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(6),
+                      child: Image.file(File(_photos[i]), width: 72, height: 72, fit: BoxFit.cover),
+                    ),
+                    if (widget.editing != null)
+                      Positioned(
+                        top: 2,
+                        right: 2,
+                        child: GestureDetector(
+                          onTap: () => setState(() => _photos.removeAt(i)),
+                          child: Container(
+                            width: 22,
+                            height: 22,
+                            decoration: const BoxDecoration(
+                              color: Colors.black54,
+                              shape: BoxShape.circle,
+                            ),
+                            child: const Icon(Icons.close, size: 14, color: Colors.white),
+                          ),
+                        ),
+                      ),
+                  ],
                 ),
               ),
             ),
@@ -967,19 +1049,70 @@ class _PaperPlanePainter extends CustomPainter {
       ..strokeCap = StrokeCap.round;
     final w = size.width;
     final h = size.height;
+    // 路径包围盒以 (0.5, 0.5) 为中心，保证在圆圈正中心。
     final path = Path()
-      ..moveTo(w * 0.96, h * 0.06)
-      ..lineTo(w * 0.06, h * 0.46)
-      ..lineTo(w * 0.42, h * 0.62)
-      ..lineTo(w * 0.60, h * 0.96)
-      ..lineTo(w * 0.96, h * 0.06)
-      ..moveTo(w * 0.42, h * 0.62)
-      ..lineTo(w * 0.96, h * 0.06);
+      ..moveTo(w * 0.94, h * 0.08)
+      ..lineTo(w * 0.06, h * 0.42)
+      ..lineTo(w * 0.42, h * 0.56)
+      ..lineTo(w * 0.54, h * 0.92)
+      ..lineTo(w * 0.94, h * 0.08)
+      ..moveTo(w * 0.42, h * 0.56)
+      ..lineTo(w * 0.94, h * 0.08);
     canvas.drawPath(path, paint);
   }
 
   @override
   bool shouldRepaint(covariant _PaperPlanePainter oldDelegate) =>
+      oldDelegate.color != color;
+}
+
+///木头铅笔简笔画：带橡皮头与笔芯线，与纸飞机/垃圾桶同为描边风格。
+class _PencilPainter extends CustomPainter {
+  const _PencilPainter({required this.color});
+
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()
+      ..color = color
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.45
+      ..strokeJoin = StrokeJoin.round
+      ..strokeCap = StrokeCap.round;
+    canvas.save();
+    canvas.translate(size.width / 2, size.height / 2);
+    canvas.rotate(-math.pi / 4);
+    // 橡皮头
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(
+        const Rect.fromLTWH(-2.0, -7.0, 4.0, 1.8),
+        const Radius.circular(0.4),
+      ),
+      paint,
+    );
+    // 笔身与削尖木头
+    final body = Path()
+      ..moveTo(-2.0, -5.2)
+      ..lineTo(-2.0, 3.3)
+      ..lineTo(0, 6.6)
+      ..lineTo(2.0, 3.3)
+      ..lineTo(2.0, -5.2);
+    canvas.drawPath(body, paint);
+    canvas.drawLine(const Offset(-2.0, 3.3), const Offset(2.0, 3.3), paint);
+    // 笔芯
+    final tip = Path()
+      ..moveTo(-0.65, 5.0)
+      ..lineTo(0, 6.6)
+      ..lineTo(0.65, 5.0);
+    canvas.drawPath(tip, paint);
+    // 笔身木纹
+    canvas.drawLine(const Offset(-0.5, -5.2), const Offset(-0.5, 2.0), paint);
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(covariant _PencilPainter oldDelegate) =>
       oldDelegate.color != color;
 }
 
@@ -1013,6 +1146,38 @@ class _RecordsPageState extends State<RecordsPage> {
     await _reload();
   }
 
+  Future<void> _edit(Visit visit) async {
+    final edited = await Navigator.of(context).push<bool>(
+      MaterialPageRoute<bool>(builder: (_) => AddVisitPage(editing: visit)),
+    );
+    if (edited == true) await _reload();
+  }
+
+  Widget _circleAction({
+    required BuildContext context,
+    required String tooltip,
+    required VoidCallback onTap,
+    required Widget child,
+  }) {
+    final cs = Theme.of(context).colorScheme;
+    return Tooltip(
+      message: tooltip,
+      child: InkWell(
+        onTap: onTap,
+        child: Container(
+          width: 36,
+          height: 36,
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            border: Border.all(color: cs.outlineVariant),
+          ),
+          child: child,
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -1025,94 +1190,116 @@ class _RecordsPageState extends State<RecordsPage> {
                 final v = _visits[i];
                 final photos = v.photos
                     .where((path) => File(path).existsSync())
-                    .take(3)
                     .toList(growable: false);
                 final cs = Theme.of(context).colorScheme;
-                return ListTile(
-                  contentPadding: const EdgeInsets.only(left: 16, right: 8),
-                  horizontalTitleGap: 8,
-                  leading: Image(
-                    image: AssetImage(
-                      'assets/markers/marker_${v.placeCategory.key}.png',
-                    ),
-                    width: 30,
-                    height: 30,
+                return InkWell(
+                  onTap: () => showVisitDetail(
+                    context,
+                    v,
+                    onEdit: () => _edit(v),
                   ),
-                  title: Row(
-                    children: [
-                      Expanded(
-                        child: Text(
-                          v.title,
-                          style: const TextStyle(fontSize: 15),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ),
-                      if (photos.isNotEmpty) ...[
-                        const SizedBox(width: 6),
-                        SizedBox(
-                          width: 86,
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
+                    child: Row(
+                      children: [
+                        Image(
+                          image: AssetImage(
+                            'assets/markers/marker_${v.placeCategory.key}.png',
+                          ),
+                          width: 30,
                           height: 30,
-                          child: ListView.separated(
-                            scrollDirection: Axis.horizontal,
-                            itemCount: photos.length,
-                            separatorBuilder: (_, __) => const SizedBox(width: 4),
-                            itemBuilder: (_, p) => ClipRRect(
-                              borderRadius: BorderRadius.circular(4),
-                              child: Image.file(
-                                File(photos[p]),
-                                width: 26,
-                                height: 30,
-                                fit: BoxFit.cover,
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Row(
+                            children: [
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    SizedBox(
+                                      height: 18,
+                                      child: Text(
+                                        v.title,
+                                        style: const TextStyle(fontSize: 15),
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                    ),
+                                    SizedBox(
+                                      height: 16,
+                                      child: Text(
+                                        v.date,
+                                        style: const TextStyle(fontSize: 11),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              if (photos.isNotEmpty) ...[
+                                const SizedBox(width: 2),
+                                SizedBox(
+                                  // 34×34 方形：上沿齐标题上沿、下沿齐日期下沿（18+16）。
+                                  width: 110, // 3×34 + 2×4
+                                  height: 34,
+                                  child: ListView.separated(
+                                    scrollDirection: Axis.horizontal,
+                                    itemCount: photos.length,
+                                    separatorBuilder: (_, __) => const SizedBox(width: 4),
+                                    itemBuilder: (_, p) => ClipRRect(
+                                      borderRadius: BorderRadius.circular(4),
+                                      child: Image.file(
+                                        File(photos[p]),
+                                        width: 34,
+                                        height: 34,
+                                        fit: BoxFit.cover,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ],
+                          ),
+                        ),
+                        const SizedBox(width: 4),
+                        Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            _circleAction(
+                              context: context,
+                              tooltip: '在地图中查看',
+                              onTap: () => Navigator.of(context).pop(v),
+                              child: CustomPaint(
+                                size: const Size(18, 18),
+                                painter: _PaperPlanePainter(color: cs.onSurfaceVariant),
                               ),
                             ),
-                          ),
+                            const SizedBox(width: 4),
+                            _circleAction(
+                              context: context,
+                              tooltip: '编辑足迹',
+                              onTap: () => _edit(v),
+                              child: CustomPaint(
+                                size: const Size(18, 18),
+                                painter: _PencilPainter(color: cs.onSurfaceVariant),
+                              ),
+                            ),
+                            const SizedBox(width: 4),
+                            _circleAction(
+                              context: context,
+                              tooltip: '删除',
+                              onTap: () => _delete(v),
+                              child: Icon(
+                                Icons.delete_outline,
+                                size: 20,
+                                color: cs.onSurfaceVariant,
+                              ),
+                            ),
+                          ],
                         ),
                       ],
-                    ],
-                  ),
-                  subtitle: Text(v.date, style: const TextStyle(fontSize: 11)),
-                  onTap: () => showVisitDetail(context, v),
-                  trailing: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Tooltip(
-                        message: '在地图中查看',
-                        child: InkWell(
-                          onTap: () => Navigator.of(context).pop(v),
-                          child: Container(
-                            width: 36,
-                            height: 36,
-                            alignment: Alignment.center,
-                            decoration: BoxDecoration(
-                              shape: BoxShape.circle,
-                              border: Border.all(color: cs.outlineVariant),
-                            ),
-                            child: CustomPaint(
-                              size: const Size(20, 20),
-                              painter: _PaperPlanePainter(color: cs.onSurfaceVariant),
-                            ),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 4),
-                      Tooltip(
-                        message: '删除',
-                        child: InkWell(
-                          onTap: () => _delete(v),
-                          child: Container(
-                            width: 36,
-                            height: 36,
-                            alignment: Alignment.center,
-                            decoration: BoxDecoration(
-                              shape: BoxShape.circle,
-                              border: Border.all(color: cs.outlineVariant),
-                            ),
-                            child: Icon(Icons.delete_outline, size: 20, color: cs.onSurfaceVariant),
-                          ),
-                        ),
-                      ),
-                    ],
+                    ),
                   ),
                 );
               },

@@ -103,7 +103,7 @@ class _SearchPageState extends State<SearchPage> {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 const Text(
-                  '可在当地地图 App 长按地点取经纬度后填入。',
+                  '可在当地地图 App 长按地点取十进制经纬度后填入。',
                   style: TextStyle(fontSize: 12, color: Colors.grey),
                 ),
                 const SizedBox(height: 12),
@@ -247,7 +247,7 @@ class _SearchPageState extends State<SearchPage> {
                 ] else ...[
                   // 境外：名称 + 坐标直接融进页面
                   const Text(
-                    '可在当地地图 App 长按地点取经纬度后填入。境外坐标按 WGS84 记录。',
+                    '可在当地地图 App 长按地点取十进制经纬度后填入。',
                     style: TextStyle(fontSize: 12, color: Colors.grey),
                   ),
                   const SizedBox(height: 10),

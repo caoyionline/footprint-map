@@ -76,6 +76,17 @@ class VisitDb {
     return db.insert('visits', visit.toMap());
   }
 
+  Future<void> update(Visit visit) async {
+    if (visit.id == null) return;
+    final db = await _open();
+    await db.update(
+      'visits',
+      visit.toMap(),
+      where: 'id = ?',
+      whereArgs: [visit.id],
+    );
+  }
+
   Future<void> delete(int id) async {
     final db = await _open();
     await db.delete('visits', where: 'id = ?', whereArgs: [id]);

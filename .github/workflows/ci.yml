@@ -9,9 +9,8 @@ on:
 
 jobs:
   build:
-    # 用 Intel 机型避开 arm64 容量紧张导致的 "job was not acquired by runner" 报错。
-    # iOS 真机 App 在 Intel Mac 上交叉编译完全正常，产物一致。
-    runs-on: macos-15-intel
+    # macOS 机型按队列拥堵情况切换；iOS 真机 App 在 Intel / Apple Silicon 上交叉编译产物一致。
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
 

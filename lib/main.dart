@@ -72,6 +72,7 @@ class _MapHomePageState extends State<MapHomePage> {
   bool _selecting = false;
   Offset? _selStart;
   Offset? _selEnd;
+  final GlobalKey _selectLayerKey = GlobalKey();
 
   @override
   void initState() {
@@ -241,7 +242,9 @@ class _MapHomePageState extends State<MapHomePage> {
       }
       return;
     }
-    final size = MediaQuery.of(context).size;
+    final layerCtx = _selectLayerKey.currentContext;
+    final box = layerCtx == null ? null : layerCtx.findRenderObject() as RenderBox?;
+    final size = box?.size ?? MediaQuery.of(context).size;
     final a = _screenToLatLng(start, size);
     final b = _screenToLatLng(end, size);
     final selected = makeBounds(
@@ -471,6 +474,7 @@ class _MapHomePageState extends State<MapHomePage> {
           if (_selecting)
             Positioned.fill(
               child: GestureDetector(
+                key: _selectLayerKey,
                 behavior: HitTestBehavior.opaque,
                 onPanStart: (d) => setState(() {
                   _selStart = d.localPosition;

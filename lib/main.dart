@@ -16,6 +16,7 @@ import 'services/backup.dart';
 import 'services/location_service.dart';
 import 'services/map_export.dart';
 import 'services/marker_icons.dart';
+import 'services/region_bounds.dart';
 import 'services/poi_search.dart';
 import 'services/reverse_geocode.dart';
 import 'widgets/date_picker.dart';
@@ -63,7 +64,14 @@ class _MapHomePageState extends State<MapHomePage> {
   String _pickedNation = '';
   String _pickedAddress = '';
   LatLng _center = const LatLng(31.2304, 121.4737);
+  double _zoom = 12;
   MapType _mapType = MapType.satellite;
+  // 导出瞬间切换为「卫星纯净层＋关闭文字标注」，避免大洲/海洋大字入画。
+  bool _exportClean = false;
+  // 自定义区域框选模式。
+  bool _selecting = false;
+  Offset? _selStart;
+  Offset? _selEnd;
 
   @override
   void initState() {
@@ -167,24 +175,96 @@ class _MapHomePageState extends State<MapHomePage> {
     }
   }
 
-  Future<void> _exportPng(String label, String mode) async {
+  /// 导出锚点：手动点选大头针优先，否则取地图区域中心点。
+  LatLng get _exportAnchor => _picked ?? _center;
+
+  Future<void> _runExport(
+    String name,
+    Future<RegionScope> Function() scopeBuilder,
+  ) async {
     final controller = _controller;
     if (controller == null) return;
+    setState(() => _exportClean = true);
     try {
-      final result = await MapExport(controller: controller, visits: _visits)
-          .exportPng(label, mode);
+      final scope = await scopeBuilder();
+      final result = await MapExport(
+        controller: controller,
+        allVisits: _visits,
+      ).exportScope(scope);
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(result.savedToGallery
-            ? '已保存到相册：$label地图（3:2）'
-            : '图片已存到 App 内：${result.file.path}\n保存到相册失败，请检查相册权限')),
+        SnackBar(
+          content: Text(result.savedToGallery
+              ? '已保存到相册：$name（${result.wide ? '3:2 横版' : '2:3 竖版'}）'
+              : '图片已存到 App 内：${result.file.path}\n保存到相册失败，请检查相册权限'),
+        ),
       );
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('导出失败：$e')),
       );
+    } finally {
+      if (mounted) setState(() => _exportClean = false);
     }
+  }
+
+  void _beginCustomExport() {
+    final controller = _controller;
+    if (controller == null) return;
+    final world = RegionBounds.world(_visits);
+    controller.moveCamera(
+      CameraUpdate.newLatLngBounds(world.bounds, 0),
+      animated: false,
+    );
+    setState(() {
+      _selecting = true;
+      _selStart = null;
+      _selEnd = null;
+    });
+  }
+
+  void _cancelCustomExport() => setState(() {
+        _selecting = false;
+        _selStart = null;
+        _selEnd = null;
+      });
+
+  Future<void> _finishCustomExport() async {
+    final start = _selStart;
+    final end = _selEnd;
+    if (start == null || end == null || (start - end).distance < 24) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('请先在地图上拖出一个导出区域')),
+        );
+      }
+      return;
+    }
+    final size = MediaQuery.of(context).size;
+    final a = _screenToLatLng(start, size);
+    final b = _screenToLatLng(end, size);
+    final selected = makeBounds(
+      math.min(a.latitude, b.latitude),
+      math.min(a.longitude, b.longitude),
+      math.max(a.latitude, b.latitude),
+      math.max(a.longitude, b.longitude),
+    );
+    setState(() {
+      _selecting = false;
+      _selStart = null;
+      _selEnd = null;
+    });
+    await _runExport('自定义区域', () async => RegionBounds.custom(selected, _visits));
+  }
+
+  /// 按标准 256pt 墨卡托瓦片将屏幕点换算为经纬度。
+  LatLng _screenToLatLng(Offset pt, Size size) {
+    final worldPx = 256 * math.pow(2, _zoom);
+    final lng = _center.longitude + (pt.dx - size.width / 2) / worldPx * 360;
+    final merc = mercY(_center.latitude) -
+        (pt.dy - size.height / 2) / worldPx * 2 * math.pi;
+    return LatLng(latFromMercY(merc), lng);
   }
 
   Future<void> _openSearch() async {
@@ -272,7 +352,7 @@ class _MapHomePageState extends State<MapHomePage> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        toolbarHeight: 44,
+        toolbarHeight: 40,
         title: Text.rich(
           TextSpan(
             text: '足迹地图',
@@ -311,17 +391,20 @@ class _MapHomePageState extends State<MapHomePage> {
               } else if (value == 'restore') {
                 _restoreBackup();
               } else if (value == 'city') {
-                _exportPng('城市', 'city');
+                _runExport('城市', () => RegionBounds.city(_exportAnchor, _visits));
               } else if (value == 'country') {
-                _exportPng('全国', 'country');
+                _runExport('国家', () => RegionBounds.country(_exportAnchor, _visits));
               } else if (value == 'world') {
-                _exportPng('世界', 'world');
+                _runExport('世界', () async => RegionBounds.world(_visits));
+              } else if (value == 'custom') {
+                _beginCustomExport();
               }
             },
             itemBuilder: (_) => const [
               PopupMenuItem(value: 'city', child: Text('导出城市地图')),
-              PopupMenuItem(value: 'country', child: Text('导出全国地图')),
+              PopupMenuItem(value: 'country', child: Text('导出国家地图')),
               PopupMenuItem(value: 'world', child: Text('导出世界地图')),
+              PopupMenuItem(value: 'custom', child: Text('自定义区域导出')),
               PopupMenuItem(value: 'backup', child: Text('导出完整备份')),
               PopupMenuItem(value: 'restore', child: Text('导入备份恢复')),
             ],
@@ -336,9 +419,15 @@ class _MapHomePageState extends State<MapHomePage> {
               iosKey: appMapKey,
             ),
             initialCameraPosition: CameraPosition(target: _center, zoom: 12),
-            mapType: _mapType,
+            mapType: _exportClean ? MapType.satellite : _mapType,
+            labelsEnabled: !_exportClean,
+            scrollGesturesEnabled: !_selecting && !_exportClean,
+            zoomGesturesEnabled: !_selecting && !_exportClean,
             onMapCreated: (controller) => _controller = controller,
-            onCameraMoveEnd: (position) => _center = position.target,
+            onCameraMoveEnd: (position) {
+              _center = position.target;
+              _zoom = position.zoom;
+            },
             onTap: (latLng) => setState(() {
                   _picked = latLng;
                   _pickedTitle = null;
@@ -379,10 +468,110 @@ class _MapHomePageState extends State<MapHomePage> {
               ],
             ),
           ),
+          if (_selecting)
+            Positioned.fill(
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onPanStart: (d) => setState(() {
+                  _selStart = d.localPosition;
+                  _selEnd = d.localPosition;
+                }),
+                onPanUpdate: (d) => setState(() => _selEnd = d.localPosition),
+                child: Stack(
+                  children: [
+                    Positioned.fill(
+                      child: CustomPaint(
+                        painter: _SelectionPainter(
+                          start: _selStart,
+                          end: _selEnd,
+                          color: Theme.of(context).colorScheme.primary,
+                        ),
+                      ),
+                    ),
+                    Positioned(
+                      left: 16,
+                      top: 16,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                        decoration: BoxDecoration(
+                          color: Theme.of(context).colorScheme.surface,
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: const Text(
+                          '拖动画框选择导出区域',
+                          style: TextStyle(fontSize: 13),
+                        ),
+                      ),
+                    ),
+                    Positioned(
+                      left: 16,
+                      right: 16,
+                      bottom: 24,
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.end,
+                        children: [
+                          TextButton(
+                            onPressed: _cancelCustomExport,
+                            child: const Text('取消'),
+                          ),
+                          const SizedBox(width: 12),
+                          FilledButton(
+                            onPressed: _finishCustomExport,
+                            child: const Text('完成框选'),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
         ],
       ),
     );
   }
+}
+
+/// 自定义区域导出的半透明选框。
+class _SelectionPainter extends CustomPainter {
+  _SelectionPainter({this.start, this.end, required this.color});
+
+  final Offset? start;
+  final Offset? end;
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    canvas.drawRect(
+      Offset.zero & size,
+      Paint()..color = const Color(0x55000000),
+    );
+    if (start == null || end == null) return;
+    final rect = Rect.fromPoints(start!, end!);
+    canvas.drawRect(
+      rect,
+      Paint()..color = color.withOpacity(0.14)..style = PaintingStyle.fill,
+    );
+    canvas.drawRect(
+      rect,
+      Paint()
+        ..color = color
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 2,
+    );
+    for (final c in [
+      rect.topLeft,
+      rect.topRight,
+      rect.bottomLeft,
+      rect.bottomRight,
+    ]) {
+      canvas.drawCircle(c, 5, Paint()..color = color);
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _SelectionPainter old) =>
+      old.start != start || old.end != end || old.color != color;
 }
 
 ///足迹详情卡：地图点 Marker 与列表页点整行共用。
@@ -1082,6 +1271,7 @@ class _PencilPainter extends CustomPainter {
       ..strokeCap = StrokeCap.round;
     canvas.save();
     canvas.translate(size.width / 2, size.height / 2);
+    canvas.scale(size.width / 18.0);
     canvas.rotate(-math.pi / 4);
     // 橡皮头
     canvas.drawRRect(
@@ -1181,7 +1371,7 @@ class _RecordsPageState extends State<RecordsPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('足迹列表')),
+      appBar: AppBar(title: const Text('我的足迹')),
       body: _visits.isEmpty
           ? const Center(child: Text('还没有足迹'))
           : ListView.builder(
@@ -1270,9 +1460,12 @@ class _RecordsPageState extends State<RecordsPage> {
                               context: context,
                               tooltip: '在地图中查看',
                               onTap: () => Navigator.of(context).pop(v),
-                              child: CustomPaint(
-                                size: const Size(18, 18),
-                                painter: _PaperPlanePainter(color: cs.onSurfaceVariant),
+                              child: Transform.translate(
+                                offset: const Offset(-2, 2),
+                                child: CustomPaint(
+                                  size: const Size(20, 20),
+                                  painter: _PaperPlanePainter(color: cs.onSurfaceVariant),
+                                ),
                               ),
                             ),
                             const SizedBox(width: 4),
@@ -1281,7 +1474,7 @@ class _RecordsPageState extends State<RecordsPage> {
                               tooltip: '编辑足迹',
                               onTap: () => _edit(v),
                               child: CustomPaint(
-                                size: const Size(18, 18),
+                                size: const Size(20, 20),
                                 painter: _PencilPainter(color: cs.onSurfaceVariant),
                               ),
                             ),

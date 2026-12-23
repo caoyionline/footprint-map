@@ -1,0 +1,326 @@
+import 'dart:convert';
+import 'dart:math' as math;
+
+import 'package:flutter_tencent_map/flutter_tencent_map.dart';
+import 'package:http/http.dart' as http;
+
+import '../config.dart';
+import '../data/bounds.dart';
+import '../data/locations.dart';
+import '../models/visit.dart';
+import 'reverse_geocode.dart';
+
+/// 导出取景的地理范围解析结果。
+class RegionScope {
+  const RegionScope({
+    required this.label,
+    required this.bounds,
+    required this.visits,
+  });
+
+  /// 用于相框标题的范围名（如「温州」「日本」「世界」）。
+  final String label;
+  final LatLngBounds bounds;
+
+  /// 落在该范围内的足迹（用于覆盖统计与「全部标记」并集）。
+  final List<Visit> visits;
+}
+
+/// 墨卡托 Y（弧度），与经度弧度同尺度，用于精确计算地图区域宽高比。
+double mercY(double lat) {
+  final clamped = lat.clamp(-85.0, 85.0);
+  return math.log(math.tan(math.pi / 4 + clamped * math.pi / 360));
+}
+
+double latFromMercY(double y) =>
+    (2 * math.atan(math.exp(y)) - math.pi / 2) * 180 / math.pi;
+
+/// 由四个边界值构造 LatLngBounds。
+LatLngBounds makeBounds(double south, double west, double north, double east) =>
+    LatLngBounds(
+      southwest: LatLng(south, west),
+      northeast: LatLng(north, east),
+    );
+
+/// 把范围按目标宽高比（3:2 或 2:3）扩展，并在四边留白。
+/// [margin] 为单边留白比例（如 0.14 表示每边留 14%）。
+LatLngBounds fitAspect(
+  LatLngBounds b, {
+  required double aspect,
+  double margin = 0.14,
+}) {
+  final west = b.southwest.longitude * math.pi / 180;
+  final east = b.northeast.longitude * math.pi / 180;
+  final sy = mercY(b.southwest.latitude);
+  final ny = mercY(b.northeast.latitude);
+  var w = (east - west).abs();
+  var h = (ny - sy).abs();
+  if (w < 0.0005) w = 0.0005;
+  if (h < 0.0005) h = 0.0005;
+  if (w / h < aspect) {
+    w = h * aspect;
+  } else {
+    h = w / aspect;
+  }
+  final factor = 1 + 2 * margin;
+  w *= factor;
+  h *= factor;
+  final cx = (west + east) / 2;
+  final cy = (sy + ny) / 2;
+  return makeBounds(
+    latFromMercY(cy - h / 2),
+    (cx - w / 2) * 180 / math.pi,
+    latFromMercY(cy + h / 2),
+    (cx + w / 2) * 180 / math.pi,
+  );
+}
+
+/// 合并多个矩形，并强制包含全部足迹点。
+LatLngBounds unionBounds(LatLngBounds a, LatLngBounds b) => makeBounds(
+      math.min(a.southwest.latitude, b.southwest.latitude),
+      math.min(a.southwest.longitude, b.southwest.longitude),
+      math.max(a.northeast.latitude, b.northeast.latitude),
+      math.max(a.northeast.longitude, b.northeast.longitude),
+    );
+
+LatLngBounds boundsOfPoints(Iterable<LatLng> points) {
+  var south = 90.0;
+  var north = -90.0;
+  var west = 180.0;
+  var east = -180.0;
+  var has = false;
+  for (final p in points) {
+    has = true;
+    south = math.min(south, p.latitude);
+    north = math.max(north, p.latitude);
+    west = math.min(west, p.longitude);
+    east = math.max(east, p.longitude);
+  }
+  if (!has) return makeBounds(28.0, 115.0, 32.0, 123.0);
+  return makeBounds(south, west, north, east);
+}
+
+/// 把足迹点并入矩形，返回扩展后的矩形。
+LatLngBounds includeVisits(LatLngBounds b, Iterable<Visit> visits) {
+  var out = b;
+  for (final v in visits) {
+    out = unionBounds(out, makeBounds(v.lat, v.lng, v.lat, v.lng));
+  }
+  return out;
+}
+
+/// 根据位置反推结果与坐标范围，解析城市/国家/世界的取景边界。
+class RegionBounds {
+  static const double _aspectWide = 3 / 2;
+  static const double _aspectTall = 2 / 3;
+
+  /// 由最终取景边界决定横版 3:2 还是竖版 2:3。
+  static double aspectFor(LatLngBounds b) {
+    final w = (b.northeast.longitude - b.southwest.longitude) * math.pi / 180;
+    final h = mercY(b.northeast.latitude) - mercY(b.southwest.latitude);
+    return w >= h ? _aspectWide : _aspectTall;
+  }
+
+  /// 城市范围：以锚点所在城市为中心，境内用区县中心点推外接范围，
+  /// 境外用锚点周边默认跨度，最后并入该城市所有足迹。
+  static Future<RegionScope> city(LatLng anchor, List<Visit> visits) async {
+    String nation = '';
+    String city = '';
+    try {
+      final hint = await ReverseGeocoder.instance.lookup(
+        lat: anchor.latitude,
+        lng: anchor.longitude,
+        overseas: _looksOverseas(anchor.latitude, anchor.longitude),
+      );
+      nation = hint.nation;
+      city = normalizeCity(hint.city);
+    } catch (_) {
+      // 离线或额度不足时退化为锚点周边范围。
+    }
+    if (city.isEmpty) city = '当前位置';
+
+    LatLngBounds base;
+    if (nation == '中国' || (!nation.isEmpty && _isChinaName(nation))) {
+      base = await _chinaCityBounds(city, anchor);
+    } else {
+      base = makeBounds(
+        anchor.latitude - 0.45,
+        anchor.longitude - 0.70,
+        anchor.latitude + 0.45,
+        anchor.longitude + 0.70,
+      );
+    }
+    final inRegion = _visitsInBounds(visits, base, city: city);
+    final raw = includeVisits(base, inRegion);
+    return RegionScope(
+      label: city,
+      bounds: fitAspect(raw, aspect: aspectFor(raw), margin: 0.14),
+      visits: inRegion,
+    );
+  }
+
+  /// 国家范围：以锚点所在国家为准，使用内置 ISO 外接框；
+  /// 未收录国家退化为锚点周边＋该国足迹范围。
+  static Future<RegionScope> country(LatLng anchor, List<Visit> visits) async {
+    String nation = '';
+    try {
+      final hint = await ReverseGeocoder.instance.lookup(
+        lat: anchor.latitude,
+        lng: anchor.longitude,
+        overseas: _looksOverseas(anchor.latitude, anchor.longitude),
+      );
+      nation = hint.nation;
+    } catch (_) {}
+    if (nation.isEmpty) {
+      nation = _looksOverseas(anchor.latitude, anchor.longitude) ? '境外' : '中国';
+    }
+    final code = _countryCode(nation);
+    final box = code == null ? null : countryBBoxes[code];
+    final base = box == null
+        ? makeBounds(
+            anchor.latitude - 4,
+            anchor.longitude - 6,
+            anchor.latitude + 4,
+            anchor.longitude + 6,
+          )
+        : makeBounds(box[1], box[0], box[3], box[2]);
+    final inRegion = _visitsInBounds(visits, base, nation: nation);
+    final raw = includeVisits(base, inRegion);
+    return RegionScope(
+      label: nation,
+      bounds: fitAspect(raw, aspect: aspectFor(raw), margin: 0.14),
+      visits: inRegion,
+    );
+  }
+
+  /// 世界范围：中国居中优先（约 104°E），默认框住中国与东半球主要区域；
+  /// 所有足迹强制并入，保证地图上不漏任何一个打卡标记。
+  static RegionScope world(List<Visit> visits) {
+    // 基准：中国居中，宽约 150°（东经 29°~179°），按 3:2 展开纬度。
+    final baseCenterLng = 104.0;
+    final baseHalfWidth = 75.0;
+    final base = makeBounds(-40, baseCenterLng - baseHalfWidth, 66, 179);
+    final raw = includeVisits(base, visits);
+    return RegionScope(
+      label: '世界',
+      bounds: fitAspect(raw, aspect: _aspectWide, margin: 0.08),
+      visits: visits,
+    );
+  }
+
+  /// 用户手框区域：直接把屏幕矩形换算出的经纬度框按 3:2 / 2:3 扩展并留白，
+  /// 同时并入框内所有足迹。
+  static RegionScope custom(LatLngBounds selected, List<Visit> visits) {
+    final inRegion = _visitsInBounds(visits, selected);
+    final raw = includeVisits(selected, inRegion);
+    return RegionScope(
+      label: '自定义区域',
+      bounds: fitAspect(raw, aspect: aspectFor(raw), margin: 0.14),
+      visits: inRegion,
+    );
+  }
+
+  static bool _looksOverseas(double lat, double lng) =>
+      lat < 17 || lat > 54 || lng < 72 || lng > 136;
+
+  static bool _isChinaName(String s) =>
+      s.contains('中国') || s.contains('中华人民共和国');
+
+  static String? _countryCode(String name) {
+    for (final o in builtInCountries) {
+      if (o.name == name || name.contains(o.name) || o.name.contains(name)) {
+        return o.code;
+      }
+    }
+    return null;
+  }
+
+  static List<Visit> _visitsInBounds(
+    List<Visit> visits,
+    LatLngBounds b, {
+    String? city,
+    String? nation,
+  }) {
+    return visits.where((v) {
+      final hit = b.contains(LatLng(v.lat, v.lng));
+      if (hit) return true;
+      if (city != null && city != '当前位置' && v.city.trim() == city) return true;
+      if (nation != null && nation != '境外' && v.nation.trim() == nation) return true;
+      return false;
+    }).toList(growable: false);
+  }
+
+  /// 境内城市：通过腾讯行政区划接口取该市所有区县中心，得出近似城市外接范围。
+  static Future<LatLngBounds> _chinaCityBounds(
+    String city,
+    LatLng anchor,
+  ) async {
+    final fallback = makeBounds(
+      anchor.latitude - 0.35,
+      anchor.longitude - 0.45,
+      anchor.latitude + 0.35,
+      anchor.longitude + 0.45,
+    );
+    if (appMapKey.isEmpty || appMapKey.startsWith('Please apply')) {
+      return fallback;
+    }
+    try {
+      final uri = Uri.https('apis.map.qq.com', '/ws/district/v1/search', <String, String>{
+        'keyword': city,
+        'key': appMapKey,
+        'output': 'json',
+      });
+      final resp = await http.get(uri).timeout(const Duration(seconds: 6));
+      final body = jsonDecode(utf8.decode(resp.bodyBytes)) as Map<String, dynamic>;
+      if (body['status'] != 0) return fallback;
+      final outer = body['result'] as List<dynamic>?;
+      if (outer == null || outer.isEmpty) return fallback;
+      final firstGroup = outer.first as List<dynamic>?;
+      if (firstGroup == null || firstGroup.isEmpty) return fallback;
+      String? districtId;
+      for (final item in firstGroup) {
+        final m = item as Map<String, dynamic>;
+        if ((m['level'] ?? 2) == 2 || districtId == null) {
+          districtId = m['id']?.toString();
+          if (m['level'] == 2) break;
+        }
+      }
+      if (districtId == null) return fallback;
+      final childUri = Uri.https(
+        'apis.map.qq.com',
+        '/ws/district/v1/getchildren',
+        <String, String>{
+          'id': districtId,
+          'key': appMapKey,
+          'output': 'json',
+        },
+      );
+      final childResp = await http.get(childUri).timeout(const Duration(seconds: 6));
+      final childBody =
+          jsonDecode(utf8.decode(childResp.bodyBytes)) as Map<String, dynamic>;
+      if (childBody['status'] != 0) return fallback;
+      final groups = childBody['result'] as List<dynamic>?;
+      final children = groups == null || groups.isEmpty
+          ? <dynamic>[]
+          : (groups.first as List<dynamic>? ?? <dynamic>[]);
+      final pts = <LatLng>[];
+      for (final item in children) {
+        final loc = (item as Map<String, dynamic>)['location'] as Map<String, dynamic>?;
+        if (loc == null) continue;
+        pts.add(LatLng((loc['lat'] as num).toDouble(), (loc['lng'] as num).toDouble()));
+      }
+      if (pts.isEmpty) return fallback;
+      var b = boundsOfPoints(pts);
+      // 区县中心到行政边界仍有距离，四边补 0.25° 缓冲。
+      b = makeBounds(
+        b.southwest.latitude - 0.25,
+        b.southwest.longitude - 0.25,
+        b.northeast.latitude + 0.25,
+        b.northeast.longitude + 0.25,
+      );
+      return unionBounds(b, fallback);
+    } catch (_) {
+      return fallback;
+    }
+  }
+}

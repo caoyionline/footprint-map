@@ -5,6 +5,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_tencent_map/flutter_tencent_map.dart';
 import 'package:intl/intl.dart';
+import 'package:share_plus/share_plus.dart';
 
 import 'config.dart';
 import 'data/db.dart';
@@ -214,10 +215,19 @@ class _MapHomePageState extends State<MapHomePage> {
     final controller = _controller;
     if (controller == null) return;
     final world = RegionBounds.world(_visits);
-    controller.moveCamera(
-      CameraUpdate.newLatLngBounds(world.bounds, 0),
-      animated: false,
-    );
+    try {
+      controller.moveCamera(
+        CameraUpdate.newLatLngBounds(world.bounds, 0.0),
+        animated: false,
+      );
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('进入自选区域失败：$e')),
+        );
+      }
+      return;
+    }
     setState(() {
       _selecting = true;
       _selStart = null;
@@ -258,7 +268,7 @@ class _MapHomePageState extends State<MapHomePage> {
       _selStart = null;
       _selEnd = null;
     });
-    await _runExport('自定义区域', () async => RegionBounds.custom(selected, _visits));
+    await _runExport('自选区域', () async => RegionBounds.custom(selected, _visits));
   }
 
   /// 按标准 256pt 墨卡托瓦片将屏幕点换算为经纬度。
@@ -317,9 +327,23 @@ class _MapHomePageState extends State<MapHomePage> {
   Future<void> _exportBackup() async {
     try {
       final file = await BackupService().exportBackup();
+      // 直接调起系统分享面板，把备份另存到「文件」（建议 iCloud Drive），
+      // 避免只留在 App 沙盒里、卸载 App 时一并丢失。
+      await Share.shareXFiles(
+        [XFile(file.path, mimeType: 'application/json')],
+        subject: '足迹地图完整备份',
+        text: '足迹地图完整备份（含照片）。请在分享面板选择「存储到文件」保存到 iCloud Drive 或「我的 iPhone」中 App 以外的位置；换手机后在新机打开足迹地图，点「导入备份恢复」从「文件」中选中本文件即可。',
+      );
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('完整备份已导出：${file.path}')),
+        const SnackBar(
+          duration: Duration(seconds: 8),
+          content: Text(
+            '备份已生成。请在分享面板点「存储到文件」→ 选 iCloud Drive 保存；'
+            '换机后点「导入备份恢复」从「文件」选择它。'
+            '删除 App 会删除 App 内的备份副本，请务必另存一份。',
+          ),
+        ),
       );
     } catch (e) {
       if (!mounted) return;
@@ -355,7 +379,7 @@ class _MapHomePageState extends State<MapHomePage> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        toolbarHeight: 40,
+        toolbarHeight: 36,
         title: Text.rich(
           TextSpan(
             text: '足迹地图',
@@ -407,7 +431,7 @@ class _MapHomePageState extends State<MapHomePage> {
               PopupMenuItem(value: 'city', child: Text('导出城市地图')),
               PopupMenuItem(value: 'country', child: Text('导出国家地图')),
               PopupMenuItem(value: 'world', child: Text('导出世界地图')),
-              PopupMenuItem(value: 'custom', child: Text('自定义区域导出')),
+              PopupMenuItem(value: 'custom', child: Text('导出自选区域')),
               PopupMenuItem(value: 'backup', child: Text('导出完整备份')),
               PopupMenuItem(value: 'restore', child: Text('导入备份恢复')),
             ],
@@ -502,7 +526,7 @@ class _MapHomePageState extends State<MapHomePage> {
                           borderRadius: BorderRadius.circular(8),
                         ),
                         child: const Text(
-                          '拖动画框选择导出区域',
+                          '拖动画框选择自选区域',
                           style: TextStyle(fontSize: 13),
                         ),
                       ),
@@ -1340,6 +1364,44 @@ class _RecordsPageState extends State<RecordsPage> {
     await _reload();
   }
 
+  /// 在垃圾桶左侧弹出二次确认小框，避免误删。
+  Future<void> _confirmDelete(BuildContext buttonCtx, Visit visit) async {
+    final box = buttonCtx.findRenderObject() as RenderBox?;
+    if (box == null) return;
+    final overlayBox =
+        Overlay.of(buttonCtx).context.findRenderObject() as RenderBox;
+    final offset = box.localToGlobal(Offset.zero, ancestor: overlayBox);
+    final right = offset.dx - 4;
+    final centerY = offset.dy + box.size.height / 2;
+    final confirmed = await showMenu<bool>(
+      context: buttonCtx,
+      position: RelativeRect.fromLTRB(
+        right - 132,
+        centerY - 52,
+        right,
+        centerY + 52,
+      ),
+      color: Theme.of(buttonCtx).colorScheme.surface,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+      items: const [
+        PopupMenuItem<bool>(
+          value: true,
+          height: 40,
+          child: Text(
+            '确认删除',
+            style: TextStyle(color: Colors.red, fontSize: 14),
+          ),
+        ),
+        PopupMenuItem<bool>(
+          value: false,
+          height: 40,
+          child: Text('取消', style: TextStyle(fontSize: 14)),
+        ),
+      ],
+    );
+    if (confirmed == true) await _delete(visit);
+  }
+
   Future<void> _edit(Visit visit) async {
     final edited = await Navigator.of(context).push<bool>(
       MaterialPageRoute<bool>(builder: (_) => AddVisitPage(editing: visit)),
@@ -1465,7 +1527,7 @@ class _RecordsPageState extends State<RecordsPage> {
                               tooltip: '在地图中查看',
                               onTap: () => Navigator.of(context).pop(v),
                               child: Transform.translate(
-                                offset: const Offset(-2, 2),
+                                offset: const Offset(-2, 0),
                                 child: CustomPaint(
                                   size: const Size(20, 20),
                                   painter: _PaperPlanePainter(color: cs.onSurfaceVariant),
@@ -1478,19 +1540,21 @@ class _RecordsPageState extends State<RecordsPage> {
                               tooltip: '编辑足迹',
                               onTap: () => _edit(v),
                               child: CustomPaint(
-                                size: const Size(20, 20),
+                                size: const Size(22, 22),
                                 painter: _PencilPainter(color: cs.onSurfaceVariant),
                               ),
                             ),
                             const SizedBox(width: 4),
-                            _circleAction(
-                              context: context,
-                              tooltip: '删除',
-                              onTap: () => _delete(v),
-                              child: Icon(
-                                Icons.delete_outline,
-                                size: 20,
-                                color: cs.onSurfaceVariant,
+                            Builder(
+                              builder: (btnCtx) => _circleAction(
+                                context: context,
+                                tooltip: '删除',
+                                onTap: () => _confirmDelete(btnCtx, v),
+                                child: Icon(
+                                  Icons.delete_outline,
+                                  size: 20,
+                                  color: cs.onSurfaceVariant,
+                                ),
                               ),
                             ),
                           ],

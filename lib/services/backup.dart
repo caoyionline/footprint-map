@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:intl/intl.dart';
 import 'package:path/path.dart' as p;
 
 import '../data/db.dart';
@@ -29,7 +30,8 @@ class BackupService {
     }
 
     final dir = await PhotoStore().exportDir();
-    final file = File(p.join(dir.path, '足迹完整备份.json'));
+    final stamp = DateFormat('yyyyMMddHHmm').format(DateTime.now());
+    final file = File(p.join(dir.path, '足迹完整备份$stamp.json'));
     await file.writeAsString(
       jsonEncode(<String, dynamic>{'version': 2, 'visits': payload}),
       flush: true,

@@ -50,7 +50,7 @@ class MapExport {
 
     // 让原生相机把最终取景范围完整放进视口（contain）。
     controller.moveCamera(
-      CameraUpdate.newLatLngBounds(scope.bounds, 0),
+      CameraUpdate.newLatLngBounds(scope.bounds, 0.0),
       animated: false,
     );
     // 等待相机移动、卫星瓦片渲染与标注开关生效。

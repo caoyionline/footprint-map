@@ -19,6 +19,7 @@ import 'services/location_service.dart';
 import 'services/map_export.dart';
 import 'services/marker_icons.dart';
 import 'services/region_bounds.dart';
+import 'services/tile_map_composer.dart';
 import 'services/poi_search.dart';
 import 'services/reverse_geocode.dart';
 import 'widgets/date_picker.dart';
@@ -68,8 +69,10 @@ class _MapHomePageState extends State<MapHomePage> {
   LatLng _center = const LatLng(31.2304, 121.4737);
   double _zoom = 12;
   MapType _mapType = MapType.satellite;
-  // 导出瞬间切换为「卫星纯净层＋关闭文字标注」，并隐藏全部原生标记。
-  bool _exportClean = false;
+  // 四级导出底图统一跟随主图当前类型：卫星→天地图影像，标准/暗色→天地图矢量。
+  TileStyle get _tileStyle => _mapType == MapType.satellite
+      ? TileStyle.satellite
+      : TileStyle.vector;
   bool _exporting = false;
   String _exportProgress = '正在生成地图';
 
@@ -107,7 +110,6 @@ class _MapHomePageState extends State<MapHomePage> {
   }
 
   Set<Marker> _markers() {
-    if (_exportClean) return const <Marker>{};
     final set = <Marker>{
       for (final v in _visits)
         Marker(
@@ -183,13 +185,18 @@ class _MapHomePageState extends State<MapHomePage> {
     String name,
     Future<RegionScope> Function() scopeBuilder,
   ) async {
+    if (!mounted) return;
     final controller = _controller;
-    if (controller == null) return;
-    final dpr = MediaQuery.of(context).devicePixelRatio;
+    if (controller == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('地图尚未就绪，请稍后再试')),
+      );
+      return;
+    }
     final savedCenter = _center;
     final savedZoom = _zoom;
+    final viewLogicalWidth = MediaQuery.of(context).size.width;
     setState(() {
-      _exportClean = true;
       _exporting = true;
       _exportProgress = '正在准备底图';
     });
@@ -198,7 +205,8 @@ class _MapHomePageState extends State<MapHomePage> {
       final result = await MapExport(
         controller: controller,
         allVisits: _visits,
-        devicePixelRatio: dpr,
+        tileStyle: _tileStyle,
+        viewLogicalWidth: viewLogicalWidth,
         onProgress: (msg) {
           if (mounted && msg != _exportProgress) {
             setState(() => _exportProgress = msg);
@@ -219,8 +227,9 @@ class _MapHomePageState extends State<MapHomePage> {
         SnackBar(content: Text('导出失败：$e')),
       );
     } finally {
+      // 截图链路会移动相机，导出结束后恢复到原位。
       try {
-        await controller.moveCamera(
+        controller.moveCamera(
           CameraUpdate.newLatLngZoom(savedCenter, savedZoom),
           animated: false,
         );
@@ -229,7 +238,6 @@ class _MapHomePageState extends State<MapHomePage> {
         setState(() {
           _center = savedCenter;
           _zoom = savedZoom;
-          _exportClean = false;
           _exporting = false;
         });
       }
@@ -237,14 +245,12 @@ class _MapHomePageState extends State<MapHomePage> {
   }
 
   Future<void> _beginCustomExport() async {
-    final controller = _controller;
-    if (controller == null || !mounted) return;
+    if (!mounted) return;
     final selected = await Navigator.of(context).push<LatLngBounds>(
       MaterialPageRoute<LatLngBounds>(
         builder: (_) => RegionSelectPage(
-          controller: controller,
           visits: _visits,
-          dpr: MediaQuery.of(context).devicePixelRatio,
+          tileStyle: _tileStyle,
         ),
       ),
     );
@@ -421,10 +427,10 @@ class _MapHomePageState extends State<MapHomePage> {
               iosKey: appMapKey,
             ),
             initialCameraPosition: CameraPosition(target: _center, zoom: 12),
-            mapType: _exportClean ? MapType.satellite : _mapType,
-            labelsEnabled: !_exportClean,
-            scrollGesturesEnabled: !_exportClean,
-            zoomGesturesEnabled: !_exportClean,
+            mapType: _mapType,
+            labelsEnabled: !_exporting,
+            scrollGesturesEnabled: !_exporting,
+            zoomGesturesEnabled: !_exporting,
             onMapCreated: (controller) => _controller = controller,
             onCameraMoveEnd: (position) {
               _center = position.target;
@@ -436,7 +442,8 @@ class _MapHomePageState extends State<MapHomePage> {
                   _pickedCity = '';
                   _pickedNation = '';
                 }),
-            markers: _markers(),
+            // 导出瞬间隐藏全部原生标记（含临时大头针），避免入画。
+            markers: _exporting ? const <Marker>{} : _markers(),
           ),
           Positioned(
             top: 12,

@@ -2,29 +2,41 @@ import 'dart:io';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
+import 'package:flutter/services.dart' show rootBundle;
 import 'package:flutter_tencent_map/flutter_tencent_map.dart';
 import 'package:gal/gal.dart';
 import 'package:path/path.dart' as p;
 
 import '../data/photo_store.dart';
 import '../models/visit.dart';
-import 'map_composer.dart';
 import 'region_bounds.dart';
+import 'tile_map_composer.dart';
 
-/// 拍立得风格地图导出：按地理范围分块取腾讯官方底图、墨卡托拼接、
-/// 投影足迹点，最后装入 2:3 竖版或 3:2 横版相框。不再依赖单屏截图。
+/// 拍立得风格地图导出：
+/// - 城市 / 国家：回归已验证的腾讯地图单屏截图，并按 getScreenCoordinates
+///   把分类水滴图标精准投影到截图上（含俄罗斯比例尺极值横版）。
+/// - 世界 / 自选区域：天地图官方 WMTS 瓦片按墨卡托严格拼接，
+///   彻底摆脱手机一屏装不下的限制。
+/// 两条链路共用同一相框、覆盖统计与 Memory Of Life 文案。
 class MapExport {
   MapExport({
     required this.controller,
     required this.allVisits,
-    required this.devicePixelRatio,
+    required this.tileStyle,
+    required this.viewLogicalWidth,
     this.onProgress,
   });
 
   final TencentMapController controller;
   final List<Visit> allVisits;
-  final double devicePixelRatio;
+  final TileStyle tileStyle;
+
+  /// 地图视图的逻辑点宽度（TencentMap 满宽显示，等于屏幕宽度）。
+  /// 与 takeSnapshot 像素宽度相除即得截图倍率，用于把屏幕坐标换算到截图像素。
+  final double viewLogicalWidth;
   final void Function(String)? onProgress;
+
+  static final Map<String, ui.Image> _iconCache = {};
 
   ({int countries, int cities}) get _coverage {
     final nations = <String>{};
@@ -47,13 +59,7 @@ class MapExport {
   Future<({File file, bool savedToGallery, bool wide})> exportScope(
     RegionScope scope,
   ) async {
-    final wide = scope.worldCenterLng == null &&
-        (scope.bounds.northeast.longitude - scope.bounds.southwest.longitude) *
-                mathPi /
-                180 >=
-            (mercY(scope.bounds.northeast.latitude) -
-                mercY(scope.bounds.southwest.latitude)) /
-                1.15;
+    final wide = scope.wide;
     final aspect = wide ? 3 / 2 : 2 / 3;
     final outW = wide ? 1800.0 : 1200.0;
     final outH = wide ? 1200.0 : 1800.0;
@@ -63,27 +69,32 @@ class MapExport {
     final mapW = (outW - pad * 2).round();
     final mapH = (outH - headerH - footerH - pad).round();
 
-    final baseMap = await MapComposer(
-      controller: controller,
-      devicePixelRatio: devicePixelRatio,
-    ).compose(
-      bounds: scope.bounds,
-      outW: mapW,
-      outH: mapH,
-      visits: scope.visits,
-      worldCenterLng: scope.worldCenterLng,
-      onProgress: onProgress,
-    );
+    final ui.Image baseMap;
+    if (scope.renderMode == RegionRenderMode.tiles) {
+      onProgress?.call('正在准备${tileStyle == TileStyle.satellite ? '卫星' : '矢量'}底图');
+      baseMap = await TileMapComposer(style: tileStyle).compose(
+        bounds: scope.bounds,
+        outW: mapW,
+        outH: mapH,
+        visits: scope.visits,
+        worldCenterLng: scope.worldCenterLng,
+        onProgress: onProgress,
+      );
+    } else {
+      baseMap = await _snapshotMap(scope);
+    }
 
     final framed = await _buildPolaroid(
       baseMap,
       scope.label,
+      wide: wide,
       aspect: aspect,
       outW: outW,
       outH: outH,
       pad: pad,
       headerH: headerH,
       footerH: footerH,
+      contain: scope.renderMode == RegionRenderMode.screenshot,
     );
     baseMap.dispose();
 
@@ -100,15 +111,117 @@ class MapExport {
     return (file: file, savedToGallery: saved, wide: wide);
   }
 
+  /// 单屏截图链路：相机一次性定位 → 等待渲染 → takeSnapshot → 投影分类图标。
+  Future<ui.Image> _snapshotMap(RegionScope scope) async {
+    onProgress?.call('正在定位取景范围');
+    if (scope.extremeZoom) {
+      // 极宽国家（俄罗斯）：推到比例尺极值，固定横版，能放下多少算多少。
+      final center = LatLng(
+        (scope.bounds.southwest.latitude + scope.bounds.northeast.latitude) / 2,
+        (scope.bounds.southwest.longitude + scope.bounds.northeast.longitude) / 2,
+      );
+      await controller.moveCamera(
+        CameraUpdate.newLatLngZoom(center, 3.0),
+        animated: false,
+      );
+    } else {
+      await controller.moveCamera(
+        CameraUpdate.newLatLngBounds(scope.bounds, 0.0),
+        animated: false,
+      );
+    }
+    // 等待相机移动、瓦片渲染与文字标注开关生效（0.3.1 已验证节拍）。
+    await Future<void>.delayed(const Duration(milliseconds: 1700));
+    onProgress?.call('正在截取地图底图');
+    final bytes = await controller.takeSnapshot();
+    if (bytes == null) throw StateError('地图截图失败，请稍后重试');
+
+    final codec = await ui.instantiateImageCodec(bytes);
+    final raw = (await codec.getNextFrame()).image;
+
+    // getScreenCoordinates 与 takeSnapshot 均基于同一 mapView，
+    // 因此按 截图像素宽 / 视图逻辑宽 换算即可精准落点，无需自身墨卡托计算。
+    final pts = <ScreenCoordinate>[];
+    if (scope.visits.isNotEmpty) {
+      pts.addAll(
+        await controller.getScreenCoordinates(
+          scope.visits
+              .map((v) => LatLng(v.lat, v.lng))
+              .toList(growable: false),
+        ),
+      );
+    }
+    final icons = <String, ui.Image>{};
+    for (final key in scope.visits.map((v) => v.placeCategory.key).toSet()) {
+      icons[key] = await _loadIcon(key);
+    }
+    final scale = viewLogicalWidth > 0
+        ? raw.width / viewLogicalWidth
+        : raw.width / 390.0;
+
+    final recorder = ui.PictureRecorder();
+    final canvas = ui.Canvas(recorder);
+    canvas.drawImage(raw, ui.Offset.zero, ui.Paint());
+    _drawIcons(canvas, scope.visits, pts, icons, scale);
+    final picture = recorder.endRecording();
+    final composed = await picture.toImage(raw.width, raw.height);
+    raw.dispose();
+    return composed;
+  }
+
+  void _drawIcons(
+    ui.Canvas canvas,
+    List<Visit> visits,
+    List<ScreenCoordinate> pts,
+    Map<String, ui.Image> icons,
+    double scale,
+  ) {
+    // 图标在屏幕逻辑上约 28pt；位置与尺寸共用同一换算倍率，避免错位。
+    final size = (28.0 * scale).clamp(28.0, 90.0).toDouble();
+    final posScale = size / 28.0;
+    final halo = ui.Paint()..color = const ui.Color(0xFFFFFFFF);
+    for (var i = 0; i < visits.length && i < pts.length; i++) {
+      final icon = icons[visits[i].placeCategory.key];
+      if (icon == null) continue;
+      final px = pts[i].x * posScale;
+      final py = pts[i].y * posScale;
+      final anchorY = py - size * 0.94;
+      canvas.drawCircle(
+        ui.Offset(px, anchorY + size * 0.42),
+        size * 0.43,
+        halo,
+      );
+      canvas.drawImageRect(
+        icon,
+        ui.Rect.fromLTWH(0, 0, icon.width.toDouble(), icon.height.toDouble()),
+        ui.Rect.fromLTWH(px - size / 2.0, anchorY, size, size),
+        ui.Paint()..filterQuality = ui.FilterQuality.high,
+      );
+    }
+  }
+
+  static Future<ui.Image> _loadIcon(String key) async {
+    final cached = _iconCache[key];
+    if (cached != null) return cached;
+    final data = await rootBundle.load('assets/markers/marker_$key.png');
+    final bytes = data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
+    final codec = await ui.instantiateImageCodec(bytes);
+    final frame = await codec.getNextFrame();
+    _iconCache[key] = frame.image;
+    return frame.image;
+  }
+
   Future<Uint8List> _buildPolaroid(
     ui.Image map,
     String label, {
+    required bool wide,
     required double aspect,
     required double outW,
     required double outH,
     required double pad,
     required double headerH,
     required double footerH,
+    required bool contain,
   }) async {
     final recorder = ui.PictureRecorder();
     final canvas = ui.Canvas(recorder);
@@ -120,7 +233,7 @@ class MapExport {
     final titlePainter = ui.ParagraphBuilder(
       ui.ParagraphStyle(
         textAlign: ui.TextAlign.center,
-        fontSize: aspect >= 1 ? 50 : 44,
+        fontSize: wide ? 50 : 44,
         fontWeight: ui.FontWeight.w700,
       ),
     )..pushStyle(ui.TextStyle(color: ui.Color(0xFF222222)));
@@ -136,18 +249,48 @@ class MapExport {
     subPainter.addText('覆盖 ${cov.countries} 个国家 · ${cov.cities} 座城市');
     canvas.drawParagraph(
       subPainter.build()..layout(ui.ParagraphConstraints(width: outW)),
-      ui.Offset(0, aspect >= 1 ? 88 : 94),
+      ui.Offset(0, wide ? 88 : 94),
     );
 
-    final drawRect = ui.Rect.fromLTWH(
+    final mapRect = ui.Rect.fromLTWH(
       pad,
       headerH,
       outW - pad * 2,
       outH - headerH - footerH - pad,
     );
+    final ui.Rect srcRect;
+    final ui.Rect drawRect;
+    if (contain) {
+      // 单屏截图按目标比例从中心裁出最大矩形，再 contain 居中，不裁掉边缘标记。
+      srcRect = _centerAspectRect(
+        map.width.toDouble(),
+        map.height.toDouble(),
+        aspect,
+      );
+      final fitScale = mathMin(
+        mapRect.width / srcRect.width,
+        mapRect.height / srcRect.height,
+      );
+      final drawW = srcRect.width * fitScale;
+      final drawH = srcRect.height * fitScale;
+      drawRect = ui.Rect.fromLTWH(
+        mapRect.left + (mapRect.width - drawW) / 2,
+        mapRect.top + (mapRect.height - drawH) / 2,
+        drawW,
+        drawH,
+      );
+    } else {
+      srcRect = ui.Rect.fromLTWH(
+        0,
+        0,
+        map.width.toDouble(),
+        map.height.toDouble(),
+      );
+      drawRect = mapRect;
+    }
     canvas.drawImageRect(
       map,
-      ui.Rect.fromLTWH(0, 0, map.width.toDouble(), map.height.toDouble()),
+      srcRect,
       drawRect,
       ui.Paint()..filterQuality = ui.FilterQuality.high,
     );
@@ -164,7 +307,7 @@ class MapExport {
     footPainter.addText('Memory Of Life · ${DateTime.now().toString().substring(0, 10)}');
     canvas.drawParagraph(
       footPainter.build()..layout(ui.ParagraphConstraints(width: outW)),
-      ui.Offset(0, outH - footerH + (aspect >= 1 ? 32 : 44)),
+      ui.Offset(0, outH - footerH + (wide ? 32 : 44)),
     );
 
     final picture = recorder.endRecording();
@@ -173,6 +316,16 @@ class MapExport {
     if (byteData == null) throw StateError('合成图片失败');
     return byteData.buffer.asUint8List();
   }
+
+  /// 在源图正中裁出指定宽高比的最大矩形。
+  ui.Rect _centerAspectRect(double sw, double sh, double aspect) {
+    if (sw / sh > aspect) {
+      final cw = sh * aspect;
+      return ui.Rect.fromLTWH((sw - cw) / 2, 0, cw, sh);
+    }
+    final ch = sw / aspect;
+    return ui.Rect.fromLTWH(0, (sh - ch) / 2, sw, ch);
+  }
 }
 
-const double mathPi = 3.1415926535897932;
+double mathMin(double a, double b) => a < b ? a : b;

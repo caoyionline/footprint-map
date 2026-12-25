@@ -2,25 +2,22 @@ import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
-import 'package:flutter_tencent_map/flutter_tencent_map.dart';
 
 import '../models/visit.dart';
-import '../services/map_composer.dart';
 import '../services/region_bounds.dart';
+import '../services/tile_map_composer.dart';
 
 /// 自选区域导出：先展示完整世界总览（可双指缩放、单指拖框），
-/// 框选坐标由这张自绘世界底图精确换算，彻底摆脱相机缩放限制。
+/// 底图由天地图官方全球瓦片拼接，框选坐标由同一投影精确反算。
 class RegionSelectPage extends StatefulWidget {
   const RegionSelectPage({
     super.key,
-    required this.controller,
     required this.visits,
-    required this.dpr,
+    required this.tileStyle,
   });
 
-  final TencentMapController controller;
   final List<Visit> visits;
-  final double dpr;
+  final TileStyle tileStyle;
 
   @override
   State<RegionSelectPage> createState() => _RegionSelectPageState();
@@ -34,6 +31,7 @@ class _RegionSelectPageState extends State<RegionSelectPage> {
   static const int _imgH = 645;
 
   ui.Image? _world;
+  TileProjection? _projection;
   String? _error;
   String _progress = '正在准备世界地图';
   double _scale = 1.0;
@@ -50,10 +48,8 @@ class _RegionSelectPageState extends State<RegionSelectPage> {
 
   Future<void> _prepare() async {
     try {
-      final img = await MapComposer(
-        controller: widget.controller,
-        devicePixelRatio: widget.dpr,
-      ).compose(
+      final r = await TileMapComposer(style: widget.tileStyle)
+          .composeWithProjection(
         bounds: makeBounds(_southLat, -180, _northLat, 180),
         outW: _imgW,
         outH: _imgH,
@@ -64,10 +60,13 @@ class _RegionSelectPageState extends State<RegionSelectPage> {
         },
       );
       if (!mounted) {
-        img.dispose();
+        r.image.dispose();
         return;
       }
-      setState(() => _world = img);
+      setState(() {
+        _world = r.image;
+        _projection = r.projection;
+      });
     } catch (e) {
       if (mounted) setState(() => _error = '$e');
     }
@@ -126,27 +125,28 @@ class _RegionSelectPageState extends State<RegionSelectPage> {
   void _finish(Size size) {
     final a = _start;
     final b = _end;
-    if (a == null || b == null || (a - b).distance < 0.04) {
+    final proj = _projection;
+    if (a == null || b == null || proj == null || (a - b).distance < 0.04) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('请先在地图上拖出一个导出区域')),
       );
       return;
     }
-    final topMerc = mercY(_northLat);
-    final bottomMerc = mercY(_southLat);
-    double latOf(double v) => latFromMercY(topMerc - v * (topMerc - bottomMerc));
-    double lngOf(double u) =>
-        MapComposer.normalizeLng(_worldCenterLng - 180.0 + u * 360.0);
-
-    final left = math.min(a.dx, b.dx);
-    final right = math.max(a.dx, b.dx);
-    final top = math.min(a.dy, b.dy);
-    final bottom = math.max(a.dy, b.dy);
+    Offset imagePt(Offset uv) => Offset(uv.dx * _imgW, uv.dy * _imgH);
+    final p0 = proj.unproject(imagePt(a));
+    final p1 = proj.unproject(imagePt(b));
+    var west = math.min(p0.longitude, p1.longitude);
+    var east = math.max(p0.longitude, p1.longitude);
+    // 框选跨过 ±180° 日界线时，退化为整条纬度带，避免 west > east。
+    if (east - west > 180.0) {
+      west = -180.0;
+      east = 180.0;
+    }
     final selected = makeBounds(
-      latOf(bottom),
-      lngOf(left),
-      latOf(top),
-      lngOf(right),
+      math.min(p0.latitude, p1.latitude),
+      west,
+      math.max(p0.latitude, p1.latitude),
+      east,
     );
     Navigator.of(context).pop<LatLngBounds>(selected);
   }

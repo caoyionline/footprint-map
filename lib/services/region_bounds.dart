@@ -10,6 +10,9 @@ import '../data/locations.dart';
 import '../models/visit.dart';
 import 'reverse_geocode.dart';
 
+/// 导出渲染方式：城市/国家用已验证的单屏截图，世界/自选区域用天地图瓦片真导出。
+enum RegionRenderMode { screenshot, tiles }
+
 /// 导出取景的地理范围解析结果。
 class RegionScope {
   const RegionScope({
@@ -17,6 +20,9 @@ class RegionScope {
     required this.bounds,
     required this.visits,
     this.worldCenterLng,
+    this.renderMode = RegionRenderMode.screenshot,
+    this.extremeZoom = false,
+    required this.wide,
   });
 
   /// 用于相框标题的范围名（如「温州」「日本」「世界」）。
@@ -28,6 +34,17 @@ class RegionScope {
 
   /// 非空时表示经度环绕 360° 的完整世界图，并以该经度为画面中心。
   final double? worldCenterLng;
+
+  /// 底图渲染链路。
+  final RegionRenderMode renderMode;
+
+  /// 极宽国家（俄罗斯）专用：相机推到比例尺极值，固定 3:2 横版，
+  /// 一张图内装下多少算多少，不做全境留白扩展。
+  final bool extremeZoom;
+
+  /// 相框横竖：true = 3:2 横版，false = 2:3 竖版。
+  /// 由行政范围本身形状一次判定，后续截图/瓦片与相框共用同一结果。
+  final bool wide;
 }
 
 /// 墨卡托 Y（弧度），与经度弧度同尺度，用于精确计算地图区域宽高比。
@@ -158,10 +175,13 @@ class RegionBounds {
     }
     final inRegion = _visitsInBounds(visits, base, city: city);
     final raw = includeVisits(base, inRegion);
+    final wide = aspectFor(base) >= _aspectWide;
     return RegionScope(
       label: city,
-      bounds: fitAspect(raw, aspect: aspectFor(base), margin: 0.14),
+      bounds: fitAspect(raw, aspect: wide ? _aspectWide : _aspectTall, margin: 0.14),
       visits: inRegion,
+      renderMode: RegionRenderMode.screenshot,
+      wide: wide,
     );
   }
 
@@ -191,11 +211,26 @@ class RegionBounds {
           )
         : makeBounds(box[1], box[0], box[3], box[2]);
     final inRegion = _visitsInBounds(visits, base, nation: nation);
+    // 俄罗斯东西跨度过大，缩放极值下仍无法一屏装下全境：
+    // 按用户约定仍走截图，固定横版、比例尺极值，能放下多少算多少。
+    if (code == 'RU') {
+      return RegionScope(
+        label: nation,
+        bounds: base,
+        visits: inRegion,
+        renderMode: RegionRenderMode.screenshot,
+        extremeZoom: true,
+        wide: true,
+      );
+    }
+    final wide = aspectFor(base) >= _aspectWide;
     final raw = includeVisits(base, inRegion);
     return RegionScope(
       label: nation,
-      bounds: fitAspect(raw, aspect: aspectFor(base), margin: 0.14),
+      bounds: fitAspect(raw, aspect: wide ? _aspectWide : _aspectTall, margin: 0.14),
       visits: inRegion,
+      renderMode: RegionRenderMode.screenshot,
+      wide: wide,
     );
   }
 
@@ -207,17 +242,22 @@ class RegionBounds {
       bounds: makeBounds(-78, -180, 78, 180),
       visits: visits,
       worldCenterLng: 150.0,
+      renderMode: RegionRenderMode.tiles,
+      wide: false,
     );
   }
 
   /// 用户手框区域：横竖由选框本身的形状决定，并入框内全部足迹并留白。
   static RegionScope custom(LatLngBounds selected, List<Visit> visits) {
     final inRegion = _visitsInBounds(visits, selected);
+    final wide = aspectFor(selected) >= _aspectWide;
     final raw = includeVisits(selected, inRegion);
     return RegionScope(
       label: '自选区域',
-      bounds: fitAspect(raw, aspect: aspectFor(selected), margin: 0.14),
+      bounds: fitAspect(raw, aspect: wide ? _aspectWide : _aspectTall, margin: 0.14),
       visits: inRegion,
+      renderMode: RegionRenderMode.tiles,
+      wide: wide,
     );
   }
 

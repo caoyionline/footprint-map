@@ -77,9 +77,14 @@ jobs:
       - name: Verify map key secret
         env:
           TMAP_KEY: ${{ secrets.TMAP_KEY }}
+          TD_MAP_KEY: ${{ secrets.TD_MAP_KEY }}
         run: |
           if [ -z "$TMAP_KEY" ]; then
             echo "::error::缺少 TMAP_KEY Secret：仓库 Settings → Secrets and variables → Actions 添加后再运行"
+            exit 1
+          fi
+          if [ -z "$TD_MAP_KEY" ]; then
+            echo "::error::缺少 TD_MAP_KEY Secret：天地图 Key 用于导出底图，请在仓库 Secrets 添加后再运行"
             exit 1
           fi
 
@@ -90,10 +95,12 @@ jobs:
       - name: Build unsigned app
         env:
           TMAP_KEY: ${{ secrets.TMAP_KEY }}
+          TD_MAP_KEY: ${{ secrets.TD_MAP_KEY }}
         run: |
           set +e
           flutter build ios --release --no-codesign --verbose \
-            --dart-define=TMAP_KEY="$TMAP_KEY" 2>&1 | tee /tmp/flutter_build.log
+            --dart-define=TMAP_KEY="$TMAP_KEY" \
+            --dart-define=TD_MAP_KEY="$TD_MAP_KEY" 2>&1 | tee /tmp/flutter_build.log
           rc=${PIPESTATUS[0]}
           set -e
           echo "flutter build exit code: $rc"

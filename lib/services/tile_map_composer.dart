@@ -100,7 +100,7 @@ class TileProjection {
 class TileMapComposer {
   TileMapComposer({
     required this.style,
-    this.maxConcurrency = 6,
+    this.maxConcurrency = 3,
   });
 
   final TileStyle style;
@@ -137,10 +137,16 @@ class TileMapComposer {
     final yMin = math.max(0, (proj.nyTop * n).floor());
     final yLast = math.min(n - 1, ((proj.nyTop + proj.spanY) * n).ceil() - 1);
 
+    // 世界 360° 环绕时同一块瓦片会出现在接缝两侧：按 (x,y) 去重下载，
+    // 避免重复消耗天地图配额与触发频控；绘制时仍按展开索引落位两处。
     final tiles = <({int ux, int y})>[];
+    final unique = <({int x, int y})>[];
+    final seen = <(int, int)>{};
     for (var ux = xMin; ux <= xLast; ux++) {
+      final x = ux % n;
       for (var y = yMin; y <= yLast; y++) {
         tiles.add((ux: ux, y: y));
+        if (seen.add((x, y))) unique.add((x: x, y: y));
       }
     }
     if (tiles.isEmpty) throw StateError('瓦片范围为空，请检查导出区域');
@@ -159,22 +165,29 @@ class TileMapComposer {
     );
 
     final tileW = proj.scale / n;
+    final cache = <(int, int), ui.Image>{};
     var done = 0;
-    final total = tiles.length;
+    final total = unique.length;
 
-    // 分批并发下载，全部按展开索引精确落位；任一块失败直接报错，绝不静默留白。
-    for (var i = 0; i < tiles.length; i += maxConcurrency) {
-      final end = math.min(i + maxConcurrency, tiles.length);
-      final batch = tiles.sublist(i, end);
-      final images = await Future.wait<ui.Image?>(
-        batch.map((t) => _fetchTile(z, t.y, t.ux % n)),
-      );
-      for (var k = 0; k < batch.length; k++) {
-        final t = batch[k];
-        done++;
-        onProgress?.call('正在拼接底图 $done/$total');
-        final img = images[k];
-        if (img == null) throw StateError('底图瓦片 z=$z x=${t.ux % n} y=${t.y} 获取失败');
+    try {
+      // 低并发分批下载，全部按展开索引精确落位；任一块失败直接报错，绝不静默留白。
+      for (var i = 0; i < unique.length; i += maxConcurrency) {
+        final end = math.min(i + maxConcurrency, unique.length);
+        final batch = unique.sublist(i, end);
+        final images = await Future.wait<ui.Image>(
+          batch.map((t) => _fetchTile(z, t.y, t.x)),
+        );
+        for (var k = 0; k < batch.length; k++) {
+          cache[(batch[k].x, batch[k].y)] = images[k];
+          done++;
+          onProgress?.call('正在拼接底图 $done/$total');
+        }
+      }
+      for (final t in tiles) {
+        final img = cache[(t.ux % n, t.y)];
+        if (img == null) {
+          throw StateError('底图瓦片 z=$z x=${t.ux % n} y=${t.y} 获取失败');
+        }
         final dx = proj.ox + (t.ux / n - proj.nxLeft) * proj.scale;
         final dy = proj.oy + (t.y / n - proj.nyTop) * proj.scale;
         canvas.drawImageRect(
@@ -183,11 +196,14 @@ class TileMapComposer {
           ui.Rect.fromLTWH(dx, dy, tileW + 0.6, tileW + 0.6),
           ui.Paint()..filterQuality = ui.FilterQuality.medium,
         );
+      }
+
+      _drawVisitIcons(canvas, proj, visits, icons, outW: outW, outH: outH);
+    } finally {
+      for (final img in cache.values) {
         img.dispose();
       }
     }
-
-    _drawVisitIcons(canvas, proj, visits, icons, outW: outW, outH: outH);
 
     final picture = recorder.endRecording();
     return (
@@ -215,35 +231,58 @@ class TileMapComposer {
     return r.image;
   }
 
-  Future<ui.Image?> _fetchTile(int z, int y, int x) async {
+  // 天地图「浏览器端」Key 会校验 User-Agent：Dart http 默认的 Dart/3.x (dart:io)
+  // 会被 WAF 以 403 / 301012「请使用浏览器访问」拦截，必须用浏览器样式请求头。
+  static const String _browserUa =
+      'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) '
+      'AppleWebKit/605.1.15 (KHTML, like Gecko) '
+      'Version/17.0 Mobile/15E148 Safari/604.1';
+
+  Future<ui.Image> _fetchTile(int z, int y, int x) async {
     final layer = style == TileStyle.satellite ? 'img' : 'vec';
-    final server = (x + y) % 8;
-    final uri = Uri.parse(
-      'https://t$server.tianditu.gov.cn/${layer}_w/wmts'
-      '?SERVICE=WMTS&REQUEST=GetTile&VERSION=1.0.0'
-      '&LAYER=$layer&STYLE=default&TILEMATRIXSET=w&FORMAT=tiles'
-      '&TILEMATRIX=$z&TILEROW=$y&TILECOL=$x'
-      '&tk=$tdMapKey',
-    );
     Object? lastError;
     for (var attempt = 0; attempt < 3; attempt++) {
+      // 重试时轮换节点，避免单节点抖动或频控。
+      final server = (x + y + attempt * 3) % 8;
+      final uri = Uri.parse(
+        'https://t$server.tianditu.gov.cn/${layer}_w/wmts'
+        '?SERVICE=WMTS&REQUEST=GetTile&VERSION=1.0.0'
+        '&LAYER=$layer&STYLE=default&TILEMATRIXSET=w&FORMAT=tiles'
+        '&TILEMATRIX=$z&TILEROW=$y&TILECOL=$x'
+        '&tk=$tdMapKey',
+      );
       try {
-        final resp = await http.get(uri).timeout(const Duration(seconds: 15));
+        final resp = await http
+            .get(uri, headers: <String, String>{'User-Agent': _browserUa})
+            .timeout(const Duration(seconds: 15));
         if (resp.statusCode != 200) {
-          lastError = StateError('HTTP ${resp.statusCode}');
-          continue;
+          final detail = utf8
+              .decode(resp.bodyBytes, allowMalformed: true)
+              .replaceAll(RegExp(r'\s+'), ' ')
+              .trim();
+          final snippet = detail.substring(0, math.min(detail.length, 160));
+          lastError = StateError(
+            'HTTP ${resp.statusCode} ${snippet.isEmpty ? '-' : snippet}',
+          );
+        } else {
+          final ct = resp.headers['content-type']?.toLowerCase() ?? '';
+          if (ct.contains('json') || ct.contains('text/') || ct.contains('xml')) {
+            throw StateError(
+              '天地图返回错误：${utf8.decode(resp.bodyBytes, allowMalformed: true)}',
+            );
+          }
+          final codec = await ui.instantiateImageCodec(resp.bodyBytes);
+          final frame = await codec.getNextFrame();
+          return frame.image;
         }
-        final ct = resp.headers['content-type']?.toLowerCase() ?? '';
-        if (ct.contains('json') || ct.contains('text/') || ct.contains('xml')) {
-          throw StateError('天地图返回错误：${utf8.decode(resp.bodyBytes, allowMalformed: true)}');
-        }
-        final codec = await ui.instantiateImageCodec(resp.bodyBytes);
-        final frame = await codec.getNextFrame();
-        return frame.image;
+      } on StateError catch (e) {
+        if (e.toString().contains('天地图返回错误')) rethrow;
+        lastError = e;
       } catch (e) {
         lastError = e;
-        if (e is StateError && e.toString().contains('天地图返回错误')) rethrow;
-        await Future<void>.delayed(Duration(milliseconds: 250 * (attempt + 1)));
+      }
+      if (attempt < 2) {
+        await Future<void>.delayed(Duration(milliseconds: 400 * (attempt + 1)));
       }
     }
     throw StateError('瓦片 z=$z x=$x y=$y 下载失败：$lastError（请检查 TD_MAP_KEY 与网络）');

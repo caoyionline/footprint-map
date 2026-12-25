@@ -227,6 +227,12 @@ class _MapHomePageState extends State<MapHomePage> {
         SnackBar(content: Text('导出失败：$e')),
       );
     } finally {
+      // 横屏取景链路结束后兜底恢复竖屏方向。
+      try {
+        await SystemChrome.setPreferredOrientations(const [
+          DeviceOrientation.portraitUp,
+        ]);
+      } catch (_) {}
       // 截图链路会移动相机，导出结束后恢复到原位。
       try {
         controller.moveCamera(

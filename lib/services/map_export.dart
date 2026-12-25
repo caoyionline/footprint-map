@@ -2,7 +2,9 @@ import 'dart:io';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
-import 'package:flutter/services.dart' show rootBundle;
+import 'package:flutter/services.dart'
+    show DeviceOrientation, SystemChrome, rootBundle;
+import 'package:flutter/widgets.dart' show WidgetsBinding;
 import 'package:flutter_tencent_map/flutter_tencent_map.dart';
 import 'package:gal/gal.dart';
 import 'package:path/path.dart' as p;
@@ -111,62 +113,159 @@ class MapExport {
     return (file: file, savedToGallery: saved, wide: wide);
   }
 
-  /// 单屏截图链路：相机一次性定位 → 等待渲染 → takeSnapshot → 投影分类图标。
+  /// 单屏截图链路：相机一次性定位 → 等待渲染 → takeSnapshot → 投影边界与分类图标。
   Future<ui.Image> _snapshotMap(RegionScope scope) async {
-    onProgress?.call('正在定位取景范围');
-    if (scope.extremeZoom) {
-      // 极宽国家（俄罗斯）：推到比例尺极值，固定横版，能放下多少算多少。
-      final center = LatLng(
-        (scope.bounds.southwest.latitude + scope.bounds.northeast.latitude) / 2,
-        (scope.bounds.southwest.longitude + scope.bounds.northeast.longitude) / 2,
-      );
-      await controller.moveCamera(
-        CameraUpdate.newLatLngZoom(center, 3.0),
-        animated: false,
-      );
-    } else {
-      await controller.moveCamera(
-        CameraUpdate.newLatLngBounds(scope.bounds, 0.0),
-        animated: false,
-      );
-    }
-    // 等待相机移动、瓦片渲染与文字标注开关生效（0.3.1 已验证节拍）。
-    await Future<void>.delayed(const Duration(milliseconds: 1700));
-    onProgress?.call('正在截取地图底图');
-    final bytes = await controller.takeSnapshot();
-    if (bytes == null) throw StateError('地图截图失败，请稍后重试');
+    final needLandscape = scope.landscapeShot;
+    if (needLandscape) onProgress?.call('正在横屏取景');
+    try {
+      if (needLandscape) {
+        await SystemChrome.setPreferredOrientations(const [
+          DeviceOrientation.landscapeLeft,
+          DeviceOrientation.landscapeRight,
+        ]);
+        await _waitForLandscape();
+      }
+      // 横屏单屏截图：让「整屏中心 3:2 裁切区」恰好对应 scope.bounds
+      // （含四边约 10% 留白），从而绕开竖屏 minZoom=3 装不下宽国家的限制。
+      final live = _logicalSize();
+      final shotBounds = needLandscape
+          ? fitAspect(
+              scope.bounds,
+              aspect: live.width / live.height,
+              margin: 0,
+            )
+          : scope.bounds;
+      onProgress?.call('正在定位取景范围');
+      if (scope.extremeZoom) {
+        // 极宽国家（俄罗斯）：推到比例尺极值，固定横版，能放下多少算多少。
+        final center = LatLng(
+          (scope.bounds.southwest.latitude + scope.bounds.northeast.latitude) / 2,
+          (scope.bounds.southwest.longitude + scope.bounds.northeast.longitude) / 2,
+        );
+        await controller.moveCamera(
+          CameraUpdate.newLatLngZoom(center, 3.0),
+          animated: false,
+        );
+      } else {
+        await controller.moveCamera(
+          CameraUpdate.newLatLngBounds(shotBounds, 0.0),
+          animated: false,
+        );
+      }
+      // 等待相机移动、瓦片渲染与文字标注开关生效（0.3.1 已验证节拍）。
+      await Future<void>.delayed(const Duration(milliseconds: 1700));
+      onProgress?.call('正在截取地图底图');
+      final bytes = await controller.takeSnapshot();
+      if (bytes == null) throw StateError('地图截图失败，请稍后重试');
 
-    final codec = await ui.instantiateImageCodec(bytes);
-    final raw = (await codec.getNextFrame()).image;
+      final codec = await ui.instantiateImageCodec(bytes);
+      final raw = (await codec.getNextFrame()).image;
 
-    // getScreenCoordinates 与 takeSnapshot 均基于同一 mapView，
-    // 因此按 截图像素宽 / 视图逻辑宽 换算即可精准落点，无需自身墨卡托计算。
-    final pts = <ScreenCoordinate>[];
-    if (scope.visits.isNotEmpty) {
-      pts.addAll(
-        await controller.getScreenCoordinates(
-          scope.visits
-              .map((v) => LatLng(v.lat, v.lng))
-              .toList(growable: false),
-        ),
-      );
-    }
-    final icons = <String, ui.Image>{};
-    for (final key in scope.visits.map((v) => v.placeCategory.key).toSet()) {
-      icons[key] = await _loadIcon(key);
-    }
-    final scale = viewLogicalWidth > 0
-        ? raw.width / viewLogicalWidth
-        : raw.width / 390.0;
+      // getScreenCoordinates 与 takeSnapshot 均基于同一 mapView，
+      // 按 截图像素宽 / 当前方向逻辑宽 换算即可精准落点，无需自身墨卡托计算。
+      final logicalW = needLandscape ? live.width : viewLogicalWidth;
+      final scale = logicalW > 0 ? raw.width / logicalW : raw.width / 390.0;
 
-    final recorder = ui.PictureRecorder();
-    final canvas = ui.Canvas(recorder);
-    canvas.drawImage(raw, ui.Offset.zero, ui.Paint());
-    _drawIcons(canvas, scope.visits, pts, icons, scale);
-    final picture = recorder.endRecording();
-    final composed = await picture.toImage(raw.width, raw.height);
-    raw.dispose();
-    return composed;
+      final boundaryPts = await _screenPointsForRings(scope.cityBoundary);
+      final pts = <ScreenCoordinate>[];
+      if (scope.visits.isNotEmpty) {
+        pts.addAll(
+          await controller.getScreenCoordinates(
+            scope.visits
+                .map((v) => LatLng(v.lat, v.lng))
+                .toList(growable: false),
+          ),
+        );
+      }
+      final icons = <String, ui.Image>{};
+      for (final key in scope.visits.map((v) => v.placeCategory.key).toSet()) {
+        icons[key] = await _loadIcon(key);
+      }
+
+      final recorder = ui.PictureRecorder();
+      final canvas = ui.Canvas(recorder);
+      canvas.drawImage(raw, ui.Offset.zero, ui.Paint());
+      _drawCityBoundary(canvas, boundaryPts, scale);
+      _drawIcons(canvas, scope.visits, pts, icons, scale);
+      final picture = recorder.endRecording();
+      final composed = await picture.toImage(raw.width, raw.height);
+      raw.dispose();
+      return composed;
+    } finally {
+      if (needLandscape) {
+        await SystemChrome.setPreferredOrientations(const [
+          DeviceOrientation.portraitUp,
+        ]);
+        // 恢复竖屏是收尾动作，即使设备旋转未完成也不覆盖原始错误。
+        for (var i = 0; i < 20; i++) {
+          final s = _logicalSize();
+          if (s.width <= s.height) break;
+          await Future<void>.delayed(const Duration(milliseconds: 100));
+        }
+      }
+    }
+  }
+
+  ui.Size _logicalSize() {
+    final view = WidgetsBinding.instance.platformDispatcher.views.first;
+    return view.physicalSize / view.devicePixelRatio;
+  }
+
+  Future<void> _waitForLandscape() async {
+    for (var i = 0; i < 30; i++) {
+      final s = _logicalSize();
+      if (s.width > s.height) {
+        await Future<void>.delayed(const Duration(milliseconds: 250));
+        return;
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+    }
+    throw StateError('横屏取景未生效，请允许自动旋转后重试');
+  }
+
+  Future<List<List<ScreenCoordinate>>> _screenPointsForRings(
+    List<List<LatLng>> rings,
+  ) async {
+    if (rings.isEmpty) return const [];
+    final out = <List<ScreenCoordinate>>[];
+    for (final ring in rings) {
+      final pts = <ScreenCoordinate>[];
+      for (var i = 0; i < ring.length; i += 150) {
+        final end = i + 150 < ring.length ? i + 150 : ring.length;
+        pts.addAll(await controller.getScreenCoordinates(ring.sublist(i, end)));
+      }
+      if (pts.length >= 3) out.add(pts);
+    }
+    return out;
+  }
+
+  /// 在导出图上叠加城市行政边界：白色描边 + 红色细实线（仅境内城市有轮廓）。
+  void _drawCityBoundary(
+    ui.Canvas canvas,
+    List<List<ScreenCoordinate>> rings,
+    double scale,
+  ) {
+    if (rings.isEmpty) return;
+    final halo = ui.Paint()
+      ..color = const ui.Color(0xB8FFFFFF)
+      ..style = ui.PaintingStyle.stroke
+      ..strokeWidth = 5.0 * scale
+      ..strokeCap = ui.StrokeCap.round
+      ..strokeJoin = ui.StrokeJoin.round;
+    final line = ui.Paint()
+      ..color = const ui.Color(0xFFE53935)
+      ..style = ui.PaintingStyle.stroke
+      ..strokeWidth = 2.4 * scale
+      ..strokeCap = ui.StrokeCap.round
+      ..strokeJoin = ui.StrokeJoin.round;
+    for (final ring in rings) {
+      final offsetPts = <ui.Offset>[
+        for (final pt in ring) ui.Offset(pt.x * scale, pt.y * scale),
+        ui.Offset(ring.first.x * scale, ring.first.y * scale),
+      ];
+      canvas.drawPolyline(offsetPts, halo);
+      canvas.drawPolyline(offsetPts, line);
+    }
   }
 
   void _drawIcons(

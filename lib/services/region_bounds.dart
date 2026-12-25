@@ -22,6 +22,8 @@ class RegionScope {
     this.worldCenterLng,
     this.renderMode = RegionRenderMode.screenshot,
     this.extremeZoom = false,
+    this.landscapeShot = false,
+    this.cityBoundary = const [],
     required this.wide,
   });
 
@@ -41,6 +43,13 @@ class RegionScope {
   /// 极宽国家（俄罗斯）专用：相机推到比例尺极值，固定 3:2 横版，
   /// 一张图内装下多少算多少，不做全境留白扩展。
   final bool extremeZoom;
+
+  /// 横版取景（中国、美国、加拿大等）：导出时临时横屏单屏截图，
+  /// 让 minZoom=3 下也能一屏装下「全境 + 四边约 10% 留白」。
+  final bool landscapeShot;
+
+  /// 境内城市的行政轮廓（GCJ-02），仅在导出图上叠加红色边界线。
+  final List<List<LatLng>> cityBoundary;
 
   /// 相框横竖：true = 3:2 横版，false = 2:3 竖版。
   /// 由行政范围本身形状一次判定，后续截图/瓦片与相框共用同一结果。
@@ -162,9 +171,12 @@ class RegionBounds {
     }
     if (city.isEmpty) city = '当前位置';
 
+    List<List<LatLng>> boundary = const [];
     LatLngBounds base;
     if (nation == '中国' || (!nation.isEmpty && _isChinaName(nation))) {
-      base = await _chinaCityBounds(city, anchor);
+      final detail = await _chinaCityBounds(city, anchor);
+      base = detail.bounds;
+      boundary = detail.rings;
     } else {
       base = makeBounds(
         anchor.latitude - 0.45,
@@ -181,6 +193,7 @@ class RegionBounds {
       bounds: fitAspect(raw, aspect: wide ? _aspectWide : _aspectTall, margin: 0.14),
       visits: inRegion,
       renderMode: RegionRenderMode.screenshot,
+      cityBoundary: boundary,
       wide: wide,
     );
   }
@@ -227,9 +240,11 @@ class RegionBounds {
     final raw = includeVisits(base, inRegion);
     return RegionScope(
       label: nation,
-      bounds: fitAspect(raw, aspect: wide ? _aspectWide : _aspectTall, margin: 0.14),
+      bounds: fitAspect(raw, aspect: wide ? _aspectWide : _aspectTall, margin: 0.10),
       visits: inRegion,
       renderMode: RegionRenderMode.screenshot,
+      // 横版国家（中国、美国、加拿大等）临时横屏截图；竖版国家维持竖屏。
+      landscapeShot: wide,
       wide: wide,
     );
   }
@@ -291,8 +306,10 @@ class RegionBounds {
     }).toList(growable: false);
   }
 
-  /// 境内城市：通过腾讯行政区划接口取该市所有区县中心，得出近似城市外接范围。
-  static Future<LatLngBounds> _chinaCityBounds(
+  /// 境内城市：通过腾讯行政区划接口取该市所有区县中心，得出近似城市外接范围；
+  /// 同时取该市行政轮廓点串，供导出图叠加红色边界线。
+  static Future<({LatLngBounds bounds, List<List<LatLng>> rings})>
+      _chinaCityBounds(
     String city,
     LatLng anchor,
   ) async {
@@ -302,8 +319,9 @@ class RegionBounds {
       anchor.latitude + 0.35,
       anchor.longitude + 0.45,
     );
+    const empty = <List<LatLng>>[];
     if (appMapKey.isEmpty || appMapKey.startsWith('Please apply')) {
-      return fallback;
+      return (bounds: fallback, rings: empty);
     }
     try {
       final uri = Uri.https('apis.map.qq.com', '/ws/district/v1/search', <String, String>{
@@ -313,11 +331,15 @@ class RegionBounds {
       });
       final resp = await http.get(uri).timeout(const Duration(seconds: 6));
       final body = jsonDecode(utf8.decode(resp.bodyBytes)) as Map<String, dynamic>;
-      if (body['status'] != 0) return fallback;
+      if (body['status'] != 0) return (bounds: fallback, rings: empty);
       final outer = body['result'] as List<dynamic>?;
-      if (outer == null || outer.isEmpty) return fallback;
+      if (outer == null || outer.isEmpty) {
+        return (bounds: fallback, rings: empty);
+      }
       final firstGroup = outer.first as List<dynamic>?;
-      if (firstGroup == null || firstGroup.isEmpty) return fallback;
+      if (firstGroup == null || firstGroup.isEmpty) {
+        return (bounds: fallback, rings: empty);
+      }
       String? districtId;
       for (final item in firstGroup) {
         final m = item as Map<String, dynamic>;
@@ -326,7 +348,11 @@ class RegionBounds {
           if (m['level'] == 2) break;
         }
       }
-      if (districtId == null) return fallback;
+      if (districtId == null) return (bounds: fallback, rings: empty);
+
+      // 轮廓接口仅支持 keyword 为单个 adcode，因此用上一步得到的区划代码再查一次。
+      final rings = await _cityBoundary(districtId);
+
       final childUri = Uri.https(
         'apis.map.qq.com',
         '/ws/district/v1/getchildren',
@@ -339,7 +365,7 @@ class RegionBounds {
       final childResp = await http.get(childUri).timeout(const Duration(seconds: 6));
       final childBody =
           jsonDecode(utf8.decode(childResp.bodyBytes)) as Map<String, dynamic>;
-      if (childBody['status'] != 0) return fallback;
+      if (childBody['status'] != 0) return (bounds: fallback, rings: rings);
       final groups = childBody['result'] as List<dynamic>?;
       final children = groups == null || groups.isEmpty
           ? <dynamic>[]
@@ -350,7 +376,7 @@ class RegionBounds {
         if (loc == null) continue;
         pts.add(LatLng((loc['lat'] as num).toDouble(), (loc['lng'] as num).toDouble()));
       }
-      if (pts.isEmpty) return fallback;
+      if (pts.isEmpty) return (bounds: fallback, rings: rings);
       var b = boundsOfPoints(pts);
       // 区县中心到行政边界仍有距离，四边补 0.25° 缓冲。
       b = makeBounds(
@@ -359,9 +385,52 @@ class RegionBounds {
         b.northeast.latitude + 0.25,
         b.northeast.longitude + 0.25,
       );
-      return unionBounds(b, fallback);
+      return (bounds: unionBounds(b, fallback), rings: rings);
     } catch (_) {
-      return fallback;
+      return (bounds: fallback, rings: empty);
+    }
+  }
+
+  /// 腾讯行政区划轮廓：polygon 为数组，每项一个多边形，
+  /// 点串格式 `[经度, 纬度, 经度, 纬度, ...]`（或 `[[经度, 纬度], ...]`）。
+  static Future<List<List<LatLng>>> _cityBoundary(String adcode) async {
+    try {
+      final uri = Uri.https('apis.map.qq.com', '/ws/district/v1/search', <String, String>{
+        'keyword': adcode,
+        'get_polygon': '1',
+        'key': appMapKey,
+        'output': 'json',
+      });
+      final resp = await http.get(uri).timeout(const Duration(seconds: 6));
+      final body = jsonDecode(utf8.decode(resp.bodyBytes)) as Map<String, dynamic>;
+      if (body['status'] != 0) return const [];
+      final outer = body['result'] as List<dynamic>?;
+      if (outer == null || outer.isEmpty) return const [];
+      final firstGroup = outer.first as List<dynamic>?;
+      if (firstGroup == null || firstGroup.isEmpty) return const [];
+      final first = firstGroup.first as Map<String, dynamic>?;
+      final raw = first?['polygon'] as List<dynamic>?;
+      if (raw == null || raw.isEmpty) return const [];
+      final rings = <List<LatLng>>[];
+      for (final part in raw) {
+        if (part is! List) continue;
+        final pts = <LatLng>[];
+        if (part.isNotEmpty && part.first is num) {
+          for (var i = 0; i + 1 < part.length; i += 2) {
+            pts.add(LatLng((part[i + 1] as num).toDouble(), (part[i] as num).toDouble()));
+          }
+        } else {
+          for (final pair in part) {
+            if (pair is List && pair.length >= 2 && pair[0] is num && pair[1] is num) {
+              pts.add(LatLng((pair[1] as num).toDouble(), (pair[0] as num).toDouble()));
+            }
+          }
+        }
+        if (pts.length >= 3) rings.add(pts);
+      }
+      return rings;
+    } catch (_) {
+      return const [];
     }
   }
 }

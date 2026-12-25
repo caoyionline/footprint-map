@@ -2,6 +2,7 @@ import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
+import 'package:flutter_tencent_map/flutter_tencent_map.dart';
 
 import '../models/visit.dart';
 import '../services/region_bounds.dart';

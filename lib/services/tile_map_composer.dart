@@ -79,12 +79,12 @@ class TileProjection {
     );
   }
 
-  Offset project(double lat, double lng) => Offset(
+  ui.Offset project(double lat, double lng) => ui.Offset(
         ox + (nxOf(unwrapLng(lng, centerLng)) - nxLeft) * scale,
         oy + (nyOf(lat) - nyTop) * scale,
       );
 
-  LatLng unproject(Offset pt) {
+  LatLng unproject(ui.Offset pt) {
     final nx = nxLeft + (pt.dx - ox) / scale;
     final ny = nyTop + (pt.dy - oy) / scale;
     return LatLng(
@@ -166,7 +166,7 @@ class TileMapComposer {
     for (var i = 0; i < tiles.length; i += maxConcurrency) {
       final end = math.min(i + maxConcurrency, tiles.length);
       final batch = tiles.sublist(i, end);
-      final images = await Future.wait<List<ui.Image?>>(
+      final images = await Future.wait<ui.Image?>(
         batch.map((t) => _fetchTile(z, t.y, t.ux % n)),
       );
       for (var k = 0; k < batch.length; k++) {

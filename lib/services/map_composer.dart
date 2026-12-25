@@ -189,7 +189,7 @@ class MapComposer {
       final p1 = await controller
           .getScreenCoordinate(LatLng(cam.latitude, cam.longitude + dLng));
       final dx = (p1.x - p0.x).abs();
-      if (dx < 2) return (radPerPt: 0, imgScale: fallbackScale);
+      if (dx < 2) return (radPerPt: 0.0, imgScale: fallbackScale);
 
       final radPerPt = (dLng.abs() * math.pi / 180.0) / dx;
       // 远离 ±180 经线时，用可见范围交叉校准截图倍率；
@@ -207,7 +207,7 @@ class MapComposer {
       }
       return (radPerPt: radPerPt, imgScale: imgScale);
     } catch (_) {
-      return (radPerPt: 0, imgScale: fallbackScale);
+      return (radPerPt: 0.0, imgScale: fallbackScale);
     }
   }
 

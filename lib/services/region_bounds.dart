@@ -16,6 +16,7 @@ class RegionScope {
     required this.label,
     required this.bounds,
     required this.visits,
+    this.worldCenterLng,
   });
 
   /// 用于相框标题的范围名（如「温州」「日本」「世界」）。
@@ -24,6 +25,9 @@ class RegionScope {
 
   /// 落在该范围内的足迹（用于覆盖统计与「全部标记」并集）。
   final List<Visit> visits;
+
+  /// 非空时表示经度环绕 360° 的完整世界图，并以该经度为画面中心。
+  final double? worldCenterLng;
 }
 
 /// 墨卡托 Y（弧度），与经度弧度同尺度，用于精确计算地图区域宽高比。
@@ -114,11 +118,13 @@ class RegionBounds {
   static const double _aspectWide = 3 / 2;
   static const double _aspectTall = 2 / 3;
 
-  /// 由最终取景边界决定横版 3:2 还是竖版 2:3。
+  /// 由行政范围本身的形状决定横版 3:2 还是竖版 2:3。
+  /// 接近方形时倾向竖版（拍立得感），只有明显东西向延展才用横版；
+  /// 这样新增远处足迹也不会把国家横竖比例带偏。
   static double aspectFor(LatLngBounds b) {
     final w = (b.northeast.longitude - b.southwest.longitude) * math.pi / 180;
     final h = mercY(b.northeast.latitude) - mercY(b.southwest.latitude);
-    return w >= h ? _aspectWide : _aspectTall;
+    return h > 0 && w / h < 1.15 ? _aspectTall : _aspectWide;
   }
 
   /// 城市范围：以锚点所在城市为中心，境内用区县中心点推外接范围，
@@ -154,7 +160,7 @@ class RegionBounds {
     final raw = includeVisits(base, inRegion);
     return RegionScope(
       label: city,
-      bounds: fitAspect(raw, aspect: aspectFor(raw), margin: 0.14),
+      bounds: fitAspect(raw, aspect: aspectFor(base), margin: 0.14),
       visits: inRegion,
     );
   }
@@ -188,34 +194,29 @@ class RegionBounds {
     final raw = includeVisits(base, inRegion);
     return RegionScope(
       label: nation,
-      bounds: fitAspect(raw, aspect: aspectFor(raw), margin: 0.14),
+      bounds: fitAspect(raw, aspect: aspectFor(base), margin: 0.14),
       visits: inRegion,
     );
   }
 
-  /// 世界范围：中国居中优先（约 104°E），默认框住中国与东半球主要区域；
-  /// 所有足迹强制并入，保证地图上不漏任何一个打卡标记。
+  /// 世界范围：完整 360° 经度，太平洋居中（中心 150°E，接缝在大西洋），
+  /// 固定 2:3 竖版；全部足迹按真实坐标投影，不裁大陆、不截屏幕。
   static RegionScope world(List<Visit> visits) {
-    // 基准：中国居中，宽约 150°（东经 29°~179°），按 3:2 展开纬度。
-    final baseCenterLng = 104.0;
-    final baseHalfWidth = 75.0;
-    final base = makeBounds(-40, baseCenterLng - baseHalfWidth, 66, 179);
-    final raw = includeVisits(base, visits);
     return RegionScope(
       label: '世界',
-      bounds: fitAspect(raw, aspect: _aspectWide, margin: 0.08),
+      bounds: makeBounds(-78, -180, 78, 180),
       visits: visits,
+      worldCenterLng: 150.0,
     );
   }
 
-  /// 用户手框区域：直接把屏幕矩形换算出的经纬度框按 3:2 / 2:3 扩展并留白，
-  /// 同时并入框内所有足迹。
+  /// 用户手框区域：横竖由选框本身的形状决定，并入框内全部足迹并留白。
   static RegionScope custom(LatLngBounds selected, List<Visit> visits) {
     final inRegion = _visitsInBounds(visits, selected);
     final raw = includeVisits(selected, inRegion);
     return RegionScope(
-      label: '自定义区域',
-      bounds: fitAspect(raw, aspect: aspectFor(raw), margin: 0.14),
+      label: '自选区域',
+      bounds: fitAspect(raw, aspect: aspectFor(selected), margin: 0.14),
       visits: inRegion,
     );
   }

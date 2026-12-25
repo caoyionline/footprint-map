@@ -162,7 +162,7 @@ const Map<String, List<double>> countryBBoxes = <String, List<double>>{
 
   'JO': <double>[34.92, 29.2, 39.2, 33.38],
 
-  'JP': <double>[129.41, 31.03, 145.54, 45.55],
+  'JP': <double>[122.9, 24.0, 145.6, 45.6],
 
   'KE': <double>[33.89, -4.68, 41.86, 5.51],
 

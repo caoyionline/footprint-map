@@ -263,8 +263,10 @@ class MapExport {
         for (final pt in ring) ui.Offset(pt.x * scale, pt.y * scale),
         ui.Offset(ring.first.x * scale, ring.first.y * scale),
       ];
-      canvas.drawPolyline(offsetPts, halo);
-      canvas.drawPolyline(offsetPts, line);
+      for (var i = 0; i + 1 < offsetPts.length; i++) {
+        canvas.drawLine(offsetPts[i], offsetPts[i + 1], halo);
+        canvas.drawLine(offsetPts[i], offsetPts[i + 1], line);
+      }
     }
   }
 

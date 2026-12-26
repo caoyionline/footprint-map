@@ -3,6 +3,7 @@ import 'dart:math' as math;
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show DeviceOrientation, SystemChrome;
 import 'package:flutter_tencent_map/flutter_tencent_map.dart';
 import 'package:intl/intl.dart';
 import 'package:share_plus/share_plus.dart';

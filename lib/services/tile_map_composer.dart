@@ -53,19 +53,29 @@ class TileProjection {
     required int outW,
     required int outH,
     double? worldCenterLng,
+    double? centerLng,
   }) {
-    final centerLng =
-        worldCenterLng ?? (bounds.southwest.longitude + bounds.northeast.longitude) / 2.0;
+    final refLng = centerLng ??
+        worldCenterLng ??
+        (bounds.southwest.longitude + bounds.northeast.longitude) / 2.0;
     final leftLng = worldCenterLng != null
         ? worldCenterLng - 180.0
-        : unwrapLng(bounds.southwest.longitude, centerLng);
+        : unwrapLng(bounds.southwest.longitude, refLng);
     final rightLng = worldCenterLng != null
         ? worldCenterLng + 180.0
-        : unwrapLng(bounds.northeast.longitude, centerLng);
+        : unwrapLng(bounds.northeast.longitude, refLng);
     final nxLeft = nxOf(leftLng);
     final spanX = nxOf(rightLng) - nxLeft;
     final nyTop = nyOf(bounds.northeast.latitude);
     final spanY = nyOf(bounds.southwest.latitude) - nyTop;
+    if (outW <= 0 ||
+        outH <= 0 ||
+        !spanX.isFinite ||
+        !spanY.isFinite ||
+        spanX <= 0 ||
+        spanY <= 0) {
+      throw StateError('导出范围无效，请重新框选');
+    }
     final scale = math.min(outW / spanX, outH / spanY);
     return TileProjection(
       nxLeft: nxLeft,
@@ -75,7 +85,7 @@ class TileProjection {
       scale: scale,
       ox: (outW - spanX * scale) / 2.0,
       oy: (outH - spanY * scale) / 2.0,
-      centerLng: centerLng,
+      centerLng: refLng,
     );
   }
 
@@ -114,6 +124,8 @@ class TileMapComposer {
     required int outH,
     required List<Visit> visits,
     double? worldCenterLng,
+    double? centerLng,
+    ui.Color? background = const ui.Color(0xFFE8F1F5),
     void Function(String)? onProgress,
   }) async {
     if (tdMapKey.isEmpty || tdMapKey.startsWith('Please apply')) {
@@ -124,10 +136,15 @@ class TileMapComposer {
       outW: outW,
       outH: outH,
       worldCenterLng: worldCenterLng,
+      centerLng: centerLng,
     );
 
     // 选择使单块瓦片在成品中约为 220~300px 的层级，兼顾清晰度与下载量。
+    if (!proj.scale.isFinite || proj.scale <= 0) {
+      throw StateError('导出范围无效，请重新框选');
+    }
     final rawZ = math.log(proj.scale / 256.0) / math.log(2.0);
+    if (!rawZ.isFinite) throw StateError('导出范围无效，请重新框选');
     final int z = rawZ.round().clamp(1, 18).toInt();
     final int n = 1 << z;
 
@@ -159,10 +176,13 @@ class TileMapComposer {
 
     final recorder = ui.PictureRecorder();
     final canvas = ui.Canvas(recorder);
-    canvas.drawRect(
-      ui.Rect.fromLTWH(0, 0, outW.toDouble(), outH.toDouble()),
-      ui.Paint()..color = const ui.Color(0xFFE8F1F5),
-    );
+    final bg = background;
+    if (bg != null) {
+      canvas.drawRect(
+        ui.Rect.fromLTWH(0, 0, outW.toDouble(), outH.toDouble()),
+        ui.Paint()..color = bg,
+      );
+    }
 
     final tileW = proj.scale / n;
     final cache = <(int, int), ui.Image>{};
@@ -218,6 +238,8 @@ class TileMapComposer {
     required int outH,
     required List<Visit> visits,
     double? worldCenterLng,
+    double? centerLng,
+    ui.Color? background = const ui.Color(0xFFE8F1F5),
     void Function(String)? onProgress,
   }) async {
     final r = await composeWithProjection(
@@ -226,6 +248,8 @@ class TileMapComposer {
       outH: outH,
       visits: visits,
       worldCenterLng: worldCenterLng,
+      centerLng: centerLng,
+      background: background,
       onProgress: onProgress,
     );
     return r.image;

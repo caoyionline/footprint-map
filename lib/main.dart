@@ -253,8 +253,8 @@ class _MapHomePageState extends State<MapHomePage> {
 
   Future<void> _beginCustomExport() async {
     if (!mounted) return;
-    final selected = await Navigator.of(context).push<LatLngBounds>(
-      MaterialPageRoute<LatLngBounds>(
+    final selected = await Navigator.of(context).push<CustomRegionSelection>(
+      MaterialPageRoute<CustomRegionSelection>(
         builder: (_) => RegionSelectPage(
           visits: _visits,
           tileStyle: _tileStyle,
@@ -264,7 +264,11 @@ class _MapHomePageState extends State<MapHomePage> {
     if (selected == null || !mounted) return;
     await _runExport(
       '自选区域',
-      () async => RegionBounds.custom(selected, _visits),
+      () async => RegionBounds.custom(
+        selected.bounds,
+        _visits,
+        centerLng: selected.centerLng,
+      ),
     );
   }
 

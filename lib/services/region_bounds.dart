@@ -24,6 +24,7 @@ class RegionScope {
     this.extremeZoom = false,
     this.landscapeShot = false,
     this.cityBoundary = const [],
+    this.customCenterLng,
     required this.wide,
   });
 
@@ -48,13 +49,20 @@ class RegionScope {
   /// 让 minZoom=3 下也能一屏装下「全境 + 四边约 10% 留白」。
   final bool landscapeShot;
 
-  /// 境内城市的行政轮廓（GCJ-02），仅在导出图上叠加红色边界线。
+  /// 境内城市的行政轮廓（GCJ-02），仅在导出图上叠加暖金色虚线。
   final List<List<LatLng>> cityBoundary;
+
+  /// 自选区域的展开经度中心（可落在 [-180,180] 之外，用于跨日界线框选）。
+  final double? customCenterLng;
 
   /// 相框横竖：true = 3:2 横版，false = 2:3 竖版。
   /// 由行政范围本身形状一次判定，后续截图/瓦片与相框共用同一结果。
   final bool wide;
 }
+
+/// 自选区域框选结果：bounds 的经度允许展开到 [-180,180] 之外，
+/// centerLng 为该展开范围的投影中心经度。
+typedef CustomRegionSelection = ({LatLngBounds bounds, double centerLng});
 
 /// 墨卡托 Y（弧度），与经度弧度同尺度，用于精确计算地图区域宽高比。
 double mercY(double lat) {
@@ -64,6 +72,10 @@ double mercY(double lat) {
 
 double latFromMercY(double y) =>
     (2 * math.atan(math.exp(y)) - math.pi / 2) * 180 / math.pi;
+
+/// 将经度展开到距 [near] 不超过 180° 的连续坐标，支持跨 ±180° 的框选。
+double unwrapLngNear(double lng, double near) =>
+    near + (((lng - near + 180.0) % 360.0 + 360.0) % 360.0 - 180.0);
 
 /// 由四个边界值构造 LatLngBounds。
 LatLngBounds makeBounds(double south, double west, double north, double east) =>
@@ -263,8 +275,15 @@ class RegionBounds {
   }
 
   /// 用户手框区域：横竖由选框本身的形状决定，并入框内全部足迹并留白。
-  static RegionScope custom(LatLngBounds selected, List<Visit> visits) {
-    final inRegion = _visitsInBounds(visits, selected);
+  /// [selected] 的经度允许展开到 [-180,180] 之外，[centerLng] 为其展开中心经度。
+  static RegionScope custom(
+    LatLngBounds selected,
+    List<Visit> visits, {
+    double? centerLng,
+  }) {
+    final refLng = centerLng ??
+        (selected.southwest.longitude + selected.northeast.longitude) / 2.0;
+    final inRegion = _visitsInBounds(visits, selected, centerLng: refLng);
     final wide = aspectFor(selected) >= _aspectWide;
     final raw = includeVisits(selected, inRegion);
     return RegionScope(
@@ -272,6 +291,7 @@ class RegionBounds {
       bounds: fitAspect(raw, aspect: wide ? _aspectWide : _aspectTall, margin: 0.14),
       visits: inRegion,
       renderMode: RegionRenderMode.tiles,
+      customCenterLng: refLng,
       wide: wide,
     );
   }
@@ -296,9 +316,11 @@ class RegionBounds {
     LatLngBounds b, {
     String? city,
     String? nation,
+    double? centerLng,
   }) {
     return visits.where((v) {
-      final hit = b.contains(LatLng(v.lat, v.lng));
+      final lng = centerLng == null ? v.lng : unwrapLngNear(v.lng, centerLng);
+      final hit = b.contains(LatLng(v.lat, lng));
       if (hit) return true;
       if (city != null && city != '当前位置' && v.city.trim() == city) return true;
       if (nation != null && nation != '境外' && v.nation.trim() == nation) return true;

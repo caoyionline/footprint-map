@@ -134,22 +134,23 @@ class _RegionSelectPageState extends State<RegionSelectPage> {
       return;
     }
     Offset imagePt(Offset uv) => Offset(uv.dx * _imgW, uv.dy * _imgH);
+    // 纬度由同一墨卡托投影精确反算；经度直接用总览图的展开坐标
+    // （中心 150°E、左 -30°、右 330°），跨 ±180° 日界线不折返、不退化为全球。
     final p0 = proj.unproject(imagePt(a));
     final p1 = proj.unproject(imagePt(b));
-    var west = math.min(p0.longitude, p1.longitude);
-    var east = math.max(p0.longitude, p1.longitude);
-    // 框选跨过 ±180° 日界线时，退化为整条纬度带，避免 west > east。
-    if (east - west > 180.0) {
-      west = -180.0;
-      east = 180.0;
-    }
+    final leftLng = _worldCenterLng - 180.0 + a.dx * 360.0;
+    final rightLng = _worldCenterLng - 180.0 + b.dx * 360.0;
+    final west = math.min(leftLng, rightLng);
+    final east = math.max(leftLng, rightLng);
     final selected = makeBounds(
       math.min(p0.latitude, p1.latitude),
       west,
       math.max(p0.latitude, p1.latitude),
       east,
     );
-    Navigator.of(context).pop<LatLngBounds>(selected);
+    Navigator.of(context).pop<CustomRegionSelection>(
+      (bounds: selected, centerLng: (west + east) / 2.0),
+    );
   }
 
   @override

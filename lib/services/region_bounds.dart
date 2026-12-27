@@ -274,7 +274,8 @@ class RegionBounds {
     );
   }
 
-  /// 用户手框区域：横竖由选框本身的形状决定，并入框内全部足迹并留白。
+  /// 用户手框区域：横竖严格按选框本身的墨卡托宽高比决定（宽 ≥ 高即横版 3:2，
+  /// 高 > 宽即竖版 2:3），并入框内全部足迹并留白。
   /// [selected] 的经度允许展开到 [-180,180] 之外，[centerLng] 为其展开中心经度。
   static RegionScope custom(
     LatLngBounds selected,
@@ -284,7 +285,11 @@ class RegionBounds {
     final refLng = centerLng ??
         (selected.southwest.longitude + selected.northeast.longitude) / 2.0;
     final inRegion = _visitsInBounds(visits, selected, centerLng: refLng);
-    final wide = aspectFor(selected) >= _aspectWide;
+    final spanX =
+        (selected.northeast.longitude - selected.southwest.longitude) * math.pi / 180;
+    final spanY =
+        mercY(selected.northeast.latitude) - mercY(selected.southwest.latitude);
+    final wide = spanX >= spanY;
     final raw = includeVisits(selected, inRegion);
     return RegionScope(
       label: '自选区域',

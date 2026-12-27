@@ -41,10 +41,11 @@ class MapExport {
 
   static final Map<String, ui.Image> _iconCache = {};
 
-  ({int countries, int cities}) get _coverage {
+  /// 按给定足迹列表去重统计国家与城市；沿用主页统计口径。
+  ({int countries, int cities}) _coverageOf(List<Visit> visits) {
     final nations = <String>{};
     final cities = <String>{};
-    for (final v in allVisits) {
+    for (final v in visits) {
       final nation = v.nation.trim();
       final city = v.city.trim();
       if (nation.isNotEmpty) {
@@ -99,7 +100,7 @@ class MapExport {
 
     final framed = await _buildPolaroid(
       baseMap,
-      scope.label,
+      scope,
       wide: wide,
       aspect: aspect,
       outW: outW,
@@ -257,7 +258,7 @@ class MapExport {
     return out;
   }
 
-  /// 在导出图上贴合城市行政范围：轮廓外压暗约 22%，轮廓内保持原亮度，
+  /// 在导出图上贴合城市行政范围：轮廓外压暗约 40%，轮廓内保持原亮度，
   /// 再沿边界叠一条 1.2pt 极细暖金线收边（仅境内城市有轮廓）。
   /// 用 evenOdd 路径给整张图「挖出」城市区域，避免用粗线切割山地纹理。
   void _drawCityBoundary(
@@ -285,7 +286,7 @@ class MapExport {
     }
     canvas.drawPath(
       mask,
-      ui.Paint()..color = const ui.Color(0x381E2C3A),
+      ui.Paint()..color = const ui.Color(0x661E2C3A),
     );
 
     final line = ui.Paint()
@@ -346,7 +347,7 @@ class MapExport {
 
   Future<Uint8List> _buildPolaroid(
     ui.Image map,
-    String label, {
+    RegionScope scope, {
     required bool wide,
     required double aspect,
     required double outW,
@@ -363,7 +364,16 @@ class MapExport {
     final paper = ui.Paint()..color = const ui.Color(0xFFFDFBF6);
     canvas.drawRect(ui.Rect.fromLTWH(0, 0, outW, outH), paper);
 
-    final cov = _coverage;
+    final cov = _coverageOf(scope.visits);
+    final count = scope.visits.length;
+    final String subtitle;
+    if (scope.level == RegionLevel.city) {
+      subtitle = '在这个城市中留下了$count个足迹';
+    } else if (scope.level == RegionLevel.country) {
+      subtitle = '$count个足迹，走过了${cov.cities}个城市';
+    } else {
+      subtitle = '$count个足迹，覆盖${cov.countries}个国家、${cov.cities}座城市';
+    }
     final titlePainter = ui.ParagraphBuilder(
       ui.ParagraphStyle(
         textAlign: ui.TextAlign.center,
@@ -371,7 +381,7 @@ class MapExport {
         fontWeight: ui.FontWeight.w700,
       ),
     )..pushStyle(ui.TextStyle(color: ui.Color(0xFF222222)));
-    titlePainter.addText('足迹地图 · $label');
+    titlePainter.addText('足迹地图 · ${scope.label}');
     canvas.drawParagraph(
       titlePainter.build()..layout(ui.ParagraphConstraints(width: outW)),
       ui.Offset(0, 28),
@@ -380,7 +390,7 @@ class MapExport {
     final subPainter = ui.ParagraphBuilder(
       ui.ParagraphStyle(textAlign: ui.TextAlign.center, fontSize: 34),
     )..pushStyle(ui.TextStyle(color: ui.Color(0xFFE53935)));
-    subPainter.addText('覆盖 ${cov.countries} 个国家 · ${cov.cities} 座城市');
+    subPainter.addText(subtitle);
     canvas.drawParagraph(
       subPainter.build()..layout(ui.ParagraphConstraints(width: outW)),
       ui.Offset(0, wide ? 88 : 94),

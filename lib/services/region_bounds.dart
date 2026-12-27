@@ -13,10 +13,14 @@ import 'reverse_geocode.dart';
 /// 导出渲染方式：城市/国家用已验证的单屏截图，世界/自选区域用天地图瓦片真导出。
 enum RegionRenderMode { screenshot, tiles }
 
+/// 导出级别：决定相框上方统计文案的措辞。
+enum RegionLevel { city, country, world, custom }
+
 /// 导出取景的地理范围解析结果。
 class RegionScope {
   const RegionScope({
     required this.label,
+    required this.level,
     required this.bounds,
     required this.visits,
     this.worldCenterLng,
@@ -30,9 +34,12 @@ class RegionScope {
 
   /// 用于相框标题的范围名（如「温州」「日本」「世界」）。
   final String label;
+
+  /// 导出级别，用于选择相框上方的统计文案。
+  final RegionLevel level;
   final LatLngBounds bounds;
 
-  /// 落在该范围内的足迹（用于覆盖统计与「全部标记」并集）。
+  /// 落在该范围内的足迹（用于统计文案与「全部标记」并集）。
   final List<Visit> visits;
 
   /// 非空时表示经度环绕 360° 的完整世界图，并以该经度为画面中心。
@@ -49,7 +56,7 @@ class RegionScope {
   /// 让 minZoom=3 下也能一屏装下「全境 + 四边约 10% 留白」。
   final bool landscapeShot;
 
-  /// 境内城市的行政轮廓（GCJ-02），仅在导出图上叠加暖金色虚线。
+  /// 境内城市的行政轮廓（GCJ-02），用于导出图轮廓外压暗与细金边线。
   final List<List<LatLng>> cityBoundary;
 
   /// 自选区域的展开经度中心（可落在 [-180,180] 之外，用于跨日界线框选）。
@@ -202,6 +209,7 @@ class RegionBounds {
     final wide = aspectFor(base) >= _aspectWide;
     return RegionScope(
       label: city,
+      level: RegionLevel.city,
       bounds: fitAspect(raw, aspect: wide ? _aspectWide : _aspectTall, margin: 0.14),
       visits: inRegion,
       renderMode: RegionRenderMode.screenshot,
@@ -241,6 +249,7 @@ class RegionBounds {
     if (code == 'RU') {
       return RegionScope(
         label: nation,
+        level: RegionLevel.country,
         bounds: base,
         visits: inRegion,
         renderMode: RegionRenderMode.screenshot,
@@ -252,6 +261,7 @@ class RegionBounds {
     final raw = includeVisits(base, inRegion);
     return RegionScope(
       label: nation,
+      level: RegionLevel.country,
       bounds: fitAspect(raw, aspect: wide ? _aspectWide : _aspectTall, margin: 0.10),
       visits: inRegion,
       renderMode: RegionRenderMode.screenshot,
@@ -266,6 +276,7 @@ class RegionBounds {
   static RegionScope world(List<Visit> visits) {
     return RegionScope(
       label: '世界',
+      level: RegionLevel.world,
       bounds: makeBounds(-78, -180, 78, 180),
       visits: visits,
       worldCenterLng: 150.0,
@@ -293,6 +304,7 @@ class RegionBounds {
     final raw = includeVisits(selected, inRegion);
     return RegionScope(
       label: '自选区域',
+      level: RegionLevel.custom,
       bounds: fitAspect(raw, aspect: wide ? _aspectWide : _aspectTall, margin: 0.14),
       visits: inRegion,
       renderMode: RegionRenderMode.tiles,

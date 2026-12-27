@@ -262,7 +262,7 @@ class RegionBounds {
   }
 
   /// 世界范围：完整 360° 经度，太平洋居中（中心 150°E，接缝在大西洋），
-  /// 固定 2:3 竖版；全部足迹按真实坐标投影，不裁大陆、不截屏幕。
+  /// 3:2 横版相框，1.4:1 世界图完整居中、左右留白；全部足迹按真实坐标投影。
   static RegionScope world(List<Visit> visits) {
     return RegionScope(
       label: '世界',
@@ -270,7 +270,7 @@ class RegionBounds {
       visits: visits,
       worldCenterLng: 150.0,
       renderMode: RegionRenderMode.tiles,
-      wide: false,
+      wide: true,
     );
   }
 
@@ -308,8 +308,13 @@ class RegionBounds {
       s.contains('中国') || s.contains('中华人民共和国');
 
   static String? _countryCode(String name) {
+    // 精确匹配优先：否则「中国」会先命中按拼音排序在前的「澳门（中国）→MO」，
+    // 而 bounds.dart 没有 MO 的外接框，导致中国退化成锚点附近小框。
     for (final o in builtInCountries) {
-      if (o.name == name || name.contains(o.name) || o.name.contains(name)) {
+      if (o.name == name) return o.code;
+    }
+    for (final o in builtInCountries) {
+      if (name.contains(o.name) || o.name.contains(name)) {
         return o.code;
       }
     }
@@ -334,7 +339,7 @@ class RegionBounds {
   }
 
   /// 境内城市：通过腾讯行政区划接口取该市所有区县中心，得出近似城市外接范围；
-  /// 同时取该市行政轮廓点串，供导出图叠加红色边界线。
+  /// 同时取该市行政轮廓点串，供导出图叠加暖金边界与外侧柔暗蒙版。
   static Future<({LatLngBounds bounds, List<List<LatLng>> rings})>
       _chinaCityBounds(
     String city,

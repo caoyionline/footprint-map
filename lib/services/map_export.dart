@@ -198,7 +198,12 @@ class MapExport {
       final recorder = ui.PictureRecorder();
       final canvas = ui.Canvas(recorder);
       canvas.drawImage(raw, ui.Offset.zero, ui.Paint());
-      _drawCityBoundary(canvas, boundaryPts, scale);
+      _drawCityBoundary(
+        canvas,
+        boundaryPts,
+        scale,
+        ui.Size(raw.width.toDouble(), raw.height.toDouble()),
+      );
       _drawIcons(canvas, scope.visits, pts, icons, scale);
       final picture = recorder.endRecording();
       final composed = await picture.toImage(raw.width, raw.height);
@@ -252,34 +257,47 @@ class MapExport {
     return out;
   }
 
-  /// 在导出图上叠加城市行政边界：半透明白色描边 + 暖琥珀实线（仅境内城市有轮廓）。
-  /// 连续实线在山地卫星纹理上比虚线更易辨识，暖琥珀色比正红更柔和。
+  /// 在导出图上贴合城市行政范围：轮廓外压暗约 22%，轮廓内保持原亮度，
+  /// 再沿边界叠一条 1.2pt 极细暖金线收边（仅境内城市有轮廓）。
+  /// 用 evenOdd 路径给整张图「挖出」城市区域，避免用粗线切割山地纹理。
   void _drawCityBoundary(
     ui.Canvas canvas,
     List<List<ScreenCoordinate>> rings,
     double scale,
+    ui.Size canvasSize,
   ) {
     if (rings.isEmpty) return;
-    final halo = ui.Paint()
-      ..color = const ui.Color(0xCCFFFFFF)
-      ..style = ui.PaintingStyle.stroke
-      ..strokeWidth = 4.2 * scale
-      ..strokeCap = ui.StrokeCap.round
-      ..strokeJoin = ui.StrokeJoin.round;
+    final offsetRings = <List<ui.Offset>>[];
+    for (final ring in rings) {
+      if (ring.length < 3) continue;
+      offsetRings.add([
+        for (final pt in ring) ui.Offset(pt.x * scale, pt.y * scale),
+      ]);
+    }
+    if (offsetRings.isEmpty) return;
+
+    final mask = ui.Path()..fillType = ui.PathFillType.evenOdd;
+    mask.addRect(
+      ui.Rect.fromLTWH(0, 0, canvasSize.width, canvasSize.height),
+    );
+    for (final ring in offsetRings) {
+      mask.addPolygon(ring, true);
+    }
+    canvas.drawPath(
+      mask,
+      ui.Paint()..color = const ui.Color(0x381E2C3A),
+    );
+
     final line = ui.Paint()
       ..color = const ui.Color(0xFFE09A2E)
       ..style = ui.PaintingStyle.stroke
-      ..strokeWidth = 2.4 * scale
+      ..strokeWidth = 1.2 * scale
       ..strokeCap = ui.StrokeCap.round
       ..strokeJoin = ui.StrokeJoin.round;
-    for (final ring in rings) {
-      final offsetPts = <ui.Offset>[
-        for (final pt in ring) ui.Offset(pt.x * scale, pt.y * scale),
-        ui.Offset(ring.first.x * scale, ring.first.y * scale),
-      ];
-      for (var i = 0; i + 1 < offsetPts.length; i++) {
-        canvas.drawLine(offsetPts[i], offsetPts[i + 1], halo);
-        canvas.drawLine(offsetPts[i], offsetPts[i + 1], line);
+    for (final ring in offsetRings) {
+      final closed = <ui.Offset>[...ring, ring.first];
+      for (var i = 0; i + 1 < closed.length; i++) {
+        canvas.drawLine(closed[i], closed[i + 1], line);
       }
     }
   }

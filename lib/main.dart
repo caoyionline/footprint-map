@@ -5,6 +5,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show DeviceOrientation, SystemChrome;
 import 'package:flutter_tencent_map/flutter_tencent_map.dart';
+import 'package:geolocator/geolocator.dart';
 import 'package:intl/intl.dart';
 import 'package:share_plus/share_plus.dart';
 
@@ -20,7 +21,7 @@ import 'services/location_service.dart';
 import 'services/map_export.dart';
 import 'services/marker_icons.dart';
 import 'services/region_bounds.dart';
-import 'services/tile_map_composer.dart';
+import 'services/tile_map_composer.dart' show TileStyle, wgs84ToGcj02;
 import 'services/poi_search.dart';
 import 'services/reverse_geocode.dart';
 import 'widgets/date_picker.dart';
@@ -62,6 +63,7 @@ class MapHomePage extends StatefulWidget {
 class _MapHomePageState extends State<MapHomePage> {
   TencentMapController? _controller;
   List<Visit> _visits = <Visit>[];
+  Map<int, BitmapDescriptor> _labeledIcons = <int, BitmapDescriptor>{};
   LatLng? _picked;
   String? _pickedTitle;
   String _pickedCity = '';
@@ -76,17 +78,71 @@ class _MapHomePageState extends State<MapHomePage> {
       : TileStyle.vector;
   bool _exporting = false;
   String _exportProgress = '正在生成地图';
+  TencentMapLocation? _pendingLocation;
+  final MyLocationStyleOptions _myLocationStyle = MyLocationStyleOptions(
+    true,
+    myLocationType: MyLocationType.followNoCenter,
+  );
 
   @override
   void initState() {
     super.initState();
     _reload();
+    _locateOnStart();
+  }
+
+  /// 启动自动定位到用户实际位置（仅本机，不上传）。
+  /// 境内把 WGS84 转为腾讯 GCJ-02；无权限/超时则静默保留默认位置。
+  Future<void> _locateOnStart() async {
+    try {
+      if (!await Geolocator.isLocationServiceEnabled()) return;
+      var permission = await Geolocator.checkPermission();
+      if (permission == LocationPermission.denied) {
+        permission = await Geolocator.requestPermission();
+      }
+      if (permission == LocationPermission.denied ||
+          permission == LocationPermission.deniedForever) {
+        return;
+      }
+      final pos = await Geolocator.getCurrentPosition(
+        locationSettings: const LocationSettings(
+          accuracy: LocationAccuracy.best,
+          timeLimit: Duration(seconds: 8),
+        ),
+      );
+      if (!mounted) return;
+      final target = wgs84ToGcj02(pos.latitude, pos.longitude);
+      final loc = TencentMapLocation(latLng: target, accuracy: pos.accuracy);
+      _pendingLocation = loc;
+      _center = target;
+      _zoom = 15;
+      final controller = _controller;
+      if (controller != null) {
+        await controller.updateMyLocation(loc);
+        await controller.moveCamera(
+          CameraUpdate.newLatLngZoom(target, 15),
+          animated: false,
+        );
+      }
+    } catch (_) {
+      // 定位失败时静默回退默认位置，不阻塞进入地图。
+    }
   }
 
   Future<void> _reload() async {
     final list = await VisitDb().all();
     if (!mounted) return;
-    setState(() => _visits = list);
+    final icons = <int, BitmapDescriptor>{};
+    await Future.wait(list.map((v) async {
+      final id = v.id;
+      if (id == null) return;
+      icons[id] = await MarkerIcons.labeled(v);
+    }));
+    if (!mounted) return;
+    setState(() {
+      _visits = list;
+      _labeledIcons = icons;
+    });
   }
 
   ///去重统计覆盖的国家与城市：境内按 city、境外按 nation（无城市时按 nation 兜底）。
@@ -116,8 +172,9 @@ class _MapHomePageState extends State<MapHomePage> {
         Marker(
           id: 'v${v.id}',
           position: LatLng(v.lat, v.lng),
-          icon: MarkerIcons.iconFor(v.category),
-          infoWindow: InfoWindow(title: v.title, snippet: v.date),
+          icon: (v.id != null ? _labeledIcons[v.id!] : null) ??
+              MarkerIcons.iconFor(v.category),
+          infoWindow: InfoWindow(title: v.title, snippet: v.visitDates.join(' · ')),
           onTap: () => showVisitDetail(
             context,
             v,
@@ -439,10 +496,21 @@ class _MapHomePageState extends State<MapHomePage> {
             ),
             initialCameraPosition: CameraPosition(target: _center, zoom: 12),
             mapType: _mapType,
+            myLocationStyleOptions: _myLocationStyle,
             labelsEnabled: !_exporting,
             scrollGesturesEnabled: !_exporting,
             zoomGesturesEnabled: !_exporting,
-            onMapCreated: (controller) => _controller = controller,
+            onMapCreated: (controller) {
+              _controller = controller;
+              final loc = _pendingLocation;
+              if (loc != null) {
+                controller.updateMyLocation(loc);
+                controller.moveCamera(
+                  CameraUpdate.newLatLngZoom(loc.latLng, 15),
+                  animated: false,
+                );
+              }
+            },
             onCameraMoveEnd: (position) {
               _center = position.target;
               _zoom = position.zoom;
@@ -574,9 +642,16 @@ void showVisitDetail(BuildContext context, Visit visit, {VoidCallback? onEdit}) 
               ],
             ),
             const SizedBox(height: 6),
+            if (visit.visitCount > 1) ...[
+              Text(
+                '共 ${visit.visitCount} 次到访',
+                style: const TextStyle(color: Colors.teal, fontSize: 13),
+              ),
+              const SizedBox(height: 2),
+            ],
             Text(
               <String>[
-                visit.date,
+                ...visit.visitDates,
                 if (visit.city.isNotEmpty) visit.city,
               ].join(' · '),
               style: const TextStyle(color: Colors.grey, fontSize: 13),
@@ -651,7 +726,7 @@ class _AddVisitPageState extends State<AddVisitPage> {
   final _title = TextEditingController();
   final _note = TextEditingController();
   late final TextEditingController _coordCtl;
-  late String _date;
+  late List<String> _dates;
   late bool _overseas;
   PlaceCategory _category = PlaceCategory.scenic;
   late final TextEditingController _cityCtl;
@@ -659,6 +734,7 @@ class _AddVisitPageState extends State<AddVisitPage> {
   late final TextEditingController _addressCtl;
   bool _recordAddress = true;
   final List<String> _photos = <String>[];
+  final List<String> _removedPhotos = <String>[];
   bool _detecting = false;
   String _hint = '';
 
@@ -666,7 +742,10 @@ class _AddVisitPageState extends State<AddVisitPage> {
   void initState() {
     super.initState();
     final editing = widget.editing;
-    _date = editing?.date ?? DateFormat('yyyy-MM-dd').format(DateTime.now());
+    final today = DateFormat('yyyy-MM-dd').format(DateTime.now());
+    _dates = editing == null
+        ? <String>[today]
+        : (editing.visitDates.isEmpty ? <String>[today] : List<String>.from(editing.visitDates));
     _title.text = editing?.title ?? widget.initialTitle;
     _overseas = editing != null ? editing.isOverseas : widget.initialOverseas;
     if (editing != null) _category = editing.placeCategory;
@@ -699,12 +778,44 @@ class _AddVisitPageState extends State<AddVisitPage> {
     super.dispose();
   }
 
-  Future<void> _pickDate() async {
-    final initial = DateFormat('yyyy-MM-dd').parse(_date);
+  Future<void> _addDate() async {
+    final initial = _dates.isEmpty
+        ? DateTime.now()
+        : DateFormat('yyyy-MM-dd').parse(_dates.first);
     final picked = await showVisitDatePicker(context: context, initial: initial);
-    if (picked != null) {
-      setState(() => _date = DateFormat('yyyy-MM-dd').format(picked));
+    if (picked == null) return;
+    final text = DateFormat('yyyy-MM-dd').format(picked);
+    setState(() {
+      if (!_dates.contains(text)) _dates.add(text);
+      _dates.sort((a, b) => b.compareTo(a));
+    });
+  }
+
+  void _removeDate(String date) {
+    if (_dates.length <= 1) return;
+    setState(() => _dates.remove(date));
+  }
+
+  void _removePhoto(int index) {
+    if (index < 0 || index >= _photos.length) return;
+    final path = _photos.removeAt(index);
+    if (widget.editing?.photos.contains(path) != true) {
+      _removedPhotos.add(path);
     }
+  }
+
+  void _reorderPhoto(int from, int to) {
+    if (from == to ||
+        from < 0 ||
+        to < 0 ||
+        from >= _photos.length ||
+        to >= _photos.length) {
+      return;
+    }
+    setState(() {
+      final item = _photos.removeAt(from);
+      _photos.insert(to, item);
+    });
   }
 
   Future<void> _pickPhotos() async {
@@ -836,7 +947,8 @@ class _AddVisitPageState extends State<AddVisitPage> {
     final visit = Visit(
       id: widget.editing?.id,
       title: title,
-      date: _date,
+      date: _dates.isEmpty ? '' : _dates.first,
+      dates: _dates,
       note: _note.text.trim(),
       lat: lat,
       lng: lng,
@@ -857,9 +969,42 @@ class _AddVisitPageState extends State<AddVisitPage> {
         if (!_photos.contains(path)) await PhotoStore().remove(path);
       }
     }
+    for (final path in _removedPhotos) {
+      await PhotoStore().remove(path);
+    }
     if (!mounted) return;
     Navigator.of(context).pop(true);
   }
+
+  Widget _photoTile(int i) => Stack(
+        children: [
+          ClipRRect(
+            borderRadius: BorderRadius.circular(6),
+            child: Image.file(
+              File(_photos[i]),
+              width: 72,
+              height: 72,
+              fit: BoxFit.cover,
+            ),
+          ),
+          Positioned(
+            top: 2,
+            right: 2,
+            child: GestureDetector(
+              onTap: () => _removePhoto(i),
+              child: Container(
+                width: 22,
+                height: 22,
+                decoration: const BoxDecoration(
+                  color: Colors.black54,
+                  shape: BoxShape.circle,
+                ),
+                child: const Icon(Icons.close, size: 14, color: Colors.white),
+              ),
+            ),
+          ),
+        ],
+      );
 
   @override
   Widget build(BuildContext context) {
@@ -1027,11 +1172,38 @@ class _AddVisitPageState extends State<AddVisitPage> {
               subtitle: const Text('取消勾选则保存足迹时不记录地址'),
             ),
           const SizedBox(height: 12),
-          ListTile(
-            contentPadding: EdgeInsets.zero,
-            title: const Text('到访日期'),
-            subtitle: Text(_date),
-            trailing: TextButton(onPressed: _pickDate, child: const Text('选择')),
+          Row(
+            children: [
+              const Expanded(
+                child: Text(
+                  '到访日期',
+                  style: TextStyle(fontSize: 14, fontWeight: FontWeight.w500),
+                ),
+              ),
+              if (_dates.length > 1)
+                Text(
+                  '共 ${_dates.length} 次',
+                  style: const TextStyle(color: Colors.grey, fontSize: 12),
+                ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              for (final d in _dates)
+                InputChip(
+                  label: Text(d),
+                  onDeleted: _dates.length > 1 ? () => _removeDate(d) : null,
+                  deleteIcon: const Icon(Icons.close, size: 16),
+                ),
+              ActionChip(
+                avatar: const Icon(Icons.add, size: 16),
+                label: const Text('添加日期'),
+                onPressed: _addDate,
+              ),
+            ],
           ),
           const SizedBox(height: 12),
           TextField(
@@ -1048,7 +1220,7 @@ class _AddVisitPageState extends State<AddVisitPage> {
           const Padding(
             padding: EdgeInsets.only(top: 6),
             child: Text(
-              '照片会自动压缩：最长边 1280px，单张不超过 100 KB',
+              '照片自动压缩（最长边 1280px，单张 ≤100 KB）；长按可拖动排序，点右上角叉删除',
               style: TextStyle(color: Colors.grey, fontSize: 12),
             ),
           ),
@@ -1059,30 +1231,20 @@ class _AddVisitPageState extends State<AddVisitPage> {
                 scrollDirection: Axis.horizontal,
                 itemCount: _photos.length,
                 separatorBuilder: (_, __) => const SizedBox(width: 8),
-                itemBuilder: (_, i) => Stack(
-                  children: [
-                    ClipRRect(
-                      borderRadius: BorderRadius.circular(6),
-                      child: Image.file(File(_photos[i]), width: 72, height: 72, fit: BoxFit.cover),
+                itemBuilder: (_, i) => DragTarget<int>(
+                  onAccept: (from) => _reorderPhoto(from, i),
+                  builder: (context, candidate, rejected) => LongPressDraggable<int>(
+                    data: i,
+                    feedback: Material(
+                      color: Colors.transparent,
+                      child: SizedBox(width: 72, height: 72, child: _photoTile(i)),
                     ),
-                    if (widget.editing != null)
-                      Positioned(
-                        top: 2,
-                        right: 2,
-                        child: GestureDetector(
-                          onTap: () => setState(() => _photos.removeAt(i)),
-                          child: Container(
-                            width: 22,
-                            height: 22,
-                            decoration: const BoxDecoration(
-                              color: Colors.black54,
-                              shape: BoxShape.circle,
-                            ),
-                            child: const Icon(Icons.close, size: 14, color: Colors.white),
-                          ),
-                        ),
-                      ),
-                  ],
+                    childWhenDragging: Opacity(
+                      opacity: 0.35,
+                      child: _photoTile(i),
+                    ),
+                    child: _photoTile(i),
+                  ),
                 ),
               ),
             ),
@@ -1397,7 +1559,9 @@ class _RecordsPageState extends State<RecordsPage> {
                                     SizedBox(
                                       height: 16,
                                       child: Text(
-                                        v.date,
+                                        v.visitCount > 1
+                                            ? '${v.date} · 共 ${v.visitCount} 次'
+                                            : v.date,
                                         style: const TextStyle(fontSize: 11),
                                       ),
                                     ),

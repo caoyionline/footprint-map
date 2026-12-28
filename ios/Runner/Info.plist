@@ -41,7 +41,7 @@
 	<key>NSCameraUsageDescription</key>
 	<string>用于现场拍摄旅行照片并仅保存在本机 App 文档中</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
-	<string>仅用于手动选点时的当前位置参考，不上传位置数据</string>
+	<string>仅用于打开 App 时自动定位当前位置以便直接标记足迹，不上传位置数据</string>
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
 	<key>UIFileSharingEnabled</key>

@@ -19,13 +19,14 @@ class VisitDb {
     final path = p.join(dir.path, 'footprint.db');
     _db = await openDatabase(
       path,
-      version: 4,
+      version: 5,
       onCreate: (db, version) async {
         await db.execute('''
           CREATE TABLE visits (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             title TEXT NOT NULL,
             date TEXT NOT NULL,
+            dates TEXT NOT NULL DEFAULT '',
             note TEXT NOT NULL DEFAULT '',
             lat REAL NOT NULL,
             lng REAL NOT NULL,
@@ -58,6 +59,11 @@ class VisitDb {
         if (oldVersion < 4) {
           await db.execute(
             "ALTER TABLE visits ADD COLUMN address TEXT NOT NULL DEFAULT ''",
+          );
+        }
+        if (oldVersion < 5) {
+          await db.execute(
+            "ALTER TABLE visits ADD COLUMN dates TEXT NOT NULL DEFAULT ''",
           );
         }
       },

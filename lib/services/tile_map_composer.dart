@@ -321,8 +321,14 @@ class TileMapComposer {
     required int outH,
   }) {
     if (visits.isEmpty) return;
-    final size = (math.min(outW, outH) / 30.0).clamp(28.0, 50.0).toDouble();
-    final halo = ui.Paint()..color = const ui.Color(0xFFFFFFFF);
+    // 相对旧版 28pt 缩至 24pt（30 → 35），并加贴合水滴轮廓的白边。
+    final size = (math.min(outW, outH) / 35.0).clamp(24.0, 50.0).toDouble();
+    final haloPaint = ui.Paint()
+      ..colorFilter = ui.ColorFilter.mode(
+        const ui.Color(0xFFFFFFFF),
+        ui.BlendMode.srcIn,
+      );
+    final haloR = size * 0.06;
     for (final v in visits) {
       // 天地图 _w 为 CGCS2000/WGS84；境内足迹在腾讯地图记录为 GCJ-02，先反算回来。
       final wgs = v.isOverseas ? LatLng(v.lat, v.lng) : gcj02ToWgs84(v.lat, v.lng);
@@ -333,15 +339,24 @@ class TileMapComposer {
       final icon = icons[v.placeCategory.key];
       if (icon == null) continue;
       final anchorY = pt.dy - size * 0.94;
-      canvas.drawCircle(
-        ui.Offset(pt.dx, anchorY + size * 0.42),
-        size * 0.43,
-        halo,
-      );
+      final srcRect =
+          ui.Rect.fromLTWH(0, 0, icon.width.toDouble(), icon.height.toDouble());
+      final dest =
+          ui.Rect.fromLTWH(pt.dx - size / 2.0, anchorY, size, size);
+      for (final dx in <double>[-haloR, 0, haloR]) {
+        for (final dy in <double>[-haloR, 0, haloR]) {
+          canvas.drawImageRect(
+            icon,
+            srcRect,
+            dest.shift(ui.Offset(dx, dy)),
+            haloPaint,
+          );
+        }
+      }
       canvas.drawImageRect(
         icon,
-        ui.Rect.fromLTWH(0, 0, icon.width.toDouble(), icon.height.toDouble()),
-        ui.Rect.fromLTWH(pt.dx - size / 2.0, anchorY, size, size),
+        srcRect,
+        dest,
         ui.Paint()..filterQuality = ui.FilterQuality.high,
       );
     }
@@ -408,4 +423,19 @@ LatLng gcj02ToWgs84(double lat, double lng) {
       ((_gcjA * (1 - _gcjEe)) / (magic * sqrtMagic) * math.pi);
   dLng = (dLng * 180.0) / (_gcjA / sqrtMagic * math.cos(radLat) * math.pi);
   return LatLng(lat - dLat, lng - dLng);
+}
+
+/// WGS84（系统定位）转境内腾讯地图使用的 GCJ-02；境外原样返回。
+LatLng wgs84ToGcj02(double lat, double lng) {
+  if (_outOfChina(lat, lng)) return LatLng(lat, lng);
+  var dLat = _transformLat(lng - 105.0, lat - 35.0);
+  var dLng = _transformLng(lng - 105.0, lat - 35.0);
+  final radLat = lat / 180.0 * math.pi;
+  var magic = math.sin(radLat);
+  magic = 1 - _gcjEe * magic * magic;
+  final sqrtMagic = math.sqrt(magic);
+  dLat = (dLat * 180.0) /
+      ((_gcjA * (1 - _gcjEe)) / (magic * sqrtMagic) * math.pi);
+  dLng = (dLng * 180.0) / (_gcjA / sqrtMagic * math.cos(radLat) * math.pi);
+  return LatLng(lat + dLat, lng + dLng);
 }

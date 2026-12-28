@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 ///足迹地点分类：景点 / 酒店 / 饭店 / 机场 / 火车站 / 学校。
 ///以字符串持久化，兼容旧数据（默认 scenic）。
 enum PlaceCategory {
@@ -23,7 +25,10 @@ enum PlaceCategory {
 class Visit {
   final int? id;
   final String title;
+  /// 最近一次到访日期（用于列表排序与旧版兼容），等于 visitDates.first。
   final String date;
+  /// 全部到访日期（JSON 数组持久化）；旧记录为空时自动退化为单条 [date]。
+  final List<String> dates;
   final String note;
   final double lat;
   final double lng;
@@ -38,6 +43,7 @@ class Visit {
     this.id,
     required this.title,
     required this.date,
+    this.dates = const <String>[],
     required this.note,
     required this.lat,
     required this.lng,
@@ -53,10 +59,23 @@ class Visit {
 
   PlaceCategory get placeCategory => PlaceCategory.fromKey(category);
 
+  /// 去重并按日期倒序排列的全部到访日期。
+  List<String> get visitDates {
+    final set = <String>{
+      for (final d in [...dates, date])
+        if (d.trim().isNotEmpty) d.trim(),
+    };
+    final list = set.toList()..sort((a, b) => b.compareTo(a));
+    return list;
+  }
+
+  int get visitCount => visitDates.length;
+
   Visit copyWith({
     int? id,
     String? title,
     String? date,
+    List<String>? dates,
     String? note,
     double? lat,
     double? lng,
@@ -71,6 +90,7 @@ class Visit {
         id: id ?? this.id,
         title: title ?? this.title,
         date: date ?? this.date,
+        dates: dates ?? this.dates,
         note: note ?? this.note,
         lat: lat ?? this.lat,
         lng: lng ?? this.lng,
@@ -85,7 +105,8 @@ class Visit {
   Map<String, Object?> toMap() => {
         'id': id,
         'title': title,
-        'date': date,
+        'date': visitDates.isEmpty ? date : visitDates.first,
+        'dates': jsonEncode(visitDates),
         'note': note,
         'lat': lat,
         'lng': lng,
@@ -101,6 +122,7 @@ class Visit {
         id: map['id'] as int?,
         title: map['title'] as String? ?? '',
         date: map['date'] as String? ?? '',
+        dates: _parseDates(map['dates']),
         note: map['note'] as String? ?? '',
         lat: (map['lat'] as num?)?.toDouble() ?? 0,
         lng: (map['lng'] as num?)?.toDouble() ?? 0,
@@ -114,4 +136,25 @@ class Visit {
         nation: map['nation'] as String? ?? '',
         address: map['address'] as String? ?? '',
       );
+
+  static List<String> _parseDates(Object? raw) {
+    if (raw is List) {
+      return raw
+          .map((e) => e.toString().trim())
+          .where((s) => s.isNotEmpty)
+          .toList();
+    }
+    if (raw is String && raw.trim().isNotEmpty) {
+      try {
+        final decoded = jsonDecode(raw);
+        if (decoded is List) {
+          return decoded
+              .map((e) => e.toString().trim())
+              .where((s) => s.isNotEmpty)
+              .toList();
+        }
+      } catch (_) {}
+    }
+    return const <String>[];
+  }
 }

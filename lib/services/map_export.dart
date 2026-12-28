@@ -310,25 +310,39 @@ class MapExport {
     Map<String, ui.Image> icons,
     double scale,
   ) {
-    // 图标在屏幕逻辑上约 28pt；位置与尺寸共用同一换算倍率，避免错位。
-    final size = (28.0 * scale).clamp(28.0, 90.0).toDouble();
-    final posScale = size / 28.0;
-    final halo = ui.Paint()..color = const ui.Color(0xFFFFFFFF);
+    // 图标在屏幕逻辑上约 24pt；位置与尺寸共用同一换算倍率，避免错位。
+    final size = (24.0 * scale).clamp(24.0, 90.0).toDouble();
+    final posScale = size / 24.0;
+    final haloPaint = ui.Paint()
+      ..colorFilter = ui.ColorFilter.mode(
+        const ui.Color(0xFFFFFFFF),
+        ui.BlendMode.srcIn,
+      );
+    final haloR = 1.8 * posScale;
     for (var i = 0; i < visits.length && i < pts.length; i++) {
       final icon = icons[visits[i].placeCategory.key];
       if (icon == null) continue;
       final px = pts[i].x * posScale;
       final py = pts[i].y * posScale;
       final anchorY = py - size * 0.94;
-      canvas.drawCircle(
-        ui.Offset(px, anchorY + size * 0.42),
-        size * 0.43,
-        halo,
-      );
+      final srcRect =
+          ui.Rect.fromLTWH(0, 0, icon.width.toDouble(), icon.height.toDouble());
+      final dest = ui.Rect.fromLTWH(px - size / 2.0, anchorY, size, size);
+      // 贴合水滴轮廓的白色描边，与主地图图标风格一致。
+      for (final dx in <double>[-haloR, 0, haloR]) {
+        for (final dy in <double>[-haloR, 0, haloR]) {
+          canvas.drawImageRect(
+            icon,
+            srcRect,
+            dest.shift(ui.Offset(dx, dy)),
+            haloPaint,
+          );
+        }
+      }
       canvas.drawImageRect(
         icon,
-        ui.Rect.fromLTWH(0, 0, icon.width.toDouble(), icon.height.toDouble()),
-        ui.Rect.fromLTWH(px - size / 2.0, anchorY, size, size),
+        srcRect,
+        dest,
         ui.Paint()..filterQuality = ui.FilterQuality.high,
       );
     }

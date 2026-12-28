@@ -33,7 +33,7 @@ class BackupService {
     final stamp = DateFormat('yyyyMMddHHmm').format(DateTime.now());
     final file = File(p.join(dir.path, '足迹完整备份$stamp.json'));
     await file.writeAsString(
-      jsonEncode(<String, dynamic>{'version': 2, 'visits': payload}),
+      jsonEncode(<String, dynamic>{'version': 3, 'visits': payload}),
       flush: true,
     );
     return file;
@@ -76,9 +76,11 @@ class BackupService {
           ? <String>[]
           : base.photos.where((path) => File(path).existsSync()).toList();
       // 不带 id 插入：备份里的 id 与目标库现有主键可能冲突。
+      final allDates = base.visitDates;
       await VisitDb().insert(Visit(
             title: base.title,
-            date: base.date,
+            date: allDates.isEmpty ? base.date : allDates.first,
+            dates: allDates,
             note: base.note,
             lat: base.lat,
             lng: base.lng,

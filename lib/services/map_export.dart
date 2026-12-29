@@ -166,8 +166,19 @@ class MapExport {
           animated: false,
         );
       }
-      // 等待相机移动、瓦片渲染与文字标注开关生效（0.3.1 已验证节拍）。
-      await Future<void>.delayed(const Duration(milliseconds: 1700));
+      // 等待相机移动生效后，校验目标范围四角是否全部落在最终相框裁切区内；
+      // 狭长国家（如新西兰）竖屏取景时 SDK 可能按纬度定缩放导致东西向出屏，
+      // 这里自动逐级退缩放直到全境入画，避免东部/两侧被裁切。
+      await Future<void>.delayed(const Duration(milliseconds: 500));
+      // 俄罗斯极值模式明确约定「一屏装下多少算多少」，不做全境入画校验。
+      if (!scope.extremeZoom) {
+        await _ensureBoundsVisible(
+          scope.bounds,
+          targetAspect: scope.wide ? 3 / 2 : 2 / 3,
+        );
+      }
+      // 等待瓦片渲染与文字标注开关生效（0.3.1 已验证节拍）。
+      await Future<void>.delayed(const Duration(milliseconds: 1200));
       onProgress?.call('正在截取地图底图');
       final bytes = await controller.takeSnapshot();
       if (bytes == null) throw StateError('地图截图失败，请稍后重试');
@@ -240,6 +251,43 @@ class MapExport {
       await Future<void>.delayed(const Duration(milliseconds: 100));
     }
     throw StateError('横屏取景未生效，请允许自动旋转后重试');
+  }
+
+  /// 校验目标范围的四角与四边中点是否都在「最终拍立得裁切区」内；
+  /// 若任一点出屏，逐级 zoomOut 直到全部入画（最多 6 级）。
+  Future<void> _ensureBoundsVisible(
+    LatLngBounds bounds, {
+    required double targetAspect,
+  }) async {
+    final live = _logicalSize();
+    if (live.width <= 0 || live.height <= 0) return;
+    final safe = _centerAspectRect(live.width, live.height, targetAspect);
+    const margin = 6.0;
+    final midLat = (bounds.southwest.latitude + bounds.northeast.latitude) / 2;
+    final midLng = (bounds.southwest.longitude + bounds.northeast.longitude) / 2;
+    final probe = <LatLng>[
+      bounds.southwest,
+      bounds.northeast,
+      LatLng(bounds.southwest.latitude, bounds.northeast.longitude),
+      LatLng(bounds.northeast.latitude, bounds.southwest.longitude),
+      LatLng(midLat, bounds.southwest.longitude),
+      LatLng(midLat, bounds.northeast.longitude),
+      LatLng(bounds.southwest.latitude, midLng),
+      LatLng(bounds.northeast.latitude, midLng),
+    ];
+    bool allInside(List<ScreenCoordinate> pts) => pts.every(
+          (p) =>
+              p.x >= safe.left + margin &&
+              p.x <= safe.right - margin &&
+              p.y >= safe.top + margin &&
+              p.y <= safe.bottom - margin,
+        );
+    var pts = await controller.getScreenCoordinates(probe);
+    for (var i = 0; i < 6 && !allInside(pts); i++) {
+      await controller.moveCamera(CameraUpdate.zoomOut(), animated: false);
+      await Future<void>.delayed(const Duration(milliseconds: 350));
+      pts = await controller.getScreenCoordinates(probe);
+    }
   }
 
   Future<List<List<ScreenCoordinate>>> _screenPointsForRings(

@@ -72,6 +72,8 @@ class _MapHomePageState extends State<MapHomePage> {
   LatLng _center = const LatLng(31.2304, 121.4737);
   double _zoom = 12;
   MapType _mapType = MapType.satellite;
+  bool _showTitles = true;
+  bool _userInteracted = false;
   // 四级导出底图统一跟随主图当前类型：卫星→天地图影像，标准/暗色→天地图矢量。
   TileStyle get _tileStyle => _mapType == MapType.satellite
       ? TileStyle.satellite
@@ -110,7 +112,7 @@ class _MapHomePageState extends State<MapHomePage> {
           timeLimit: Duration(seconds: 8),
         ),
       );
-      if (!mounted) return;
+      if (!mounted || _userInteracted) return;
       final target = wgs84ToGcj02(pos.latitude, pos.longitude);
       final loc = TencentMapLocation(latLng: target, accuracy: pos.accuracy);
       _pendingLocation = loc;
@@ -172,8 +174,10 @@ class _MapHomePageState extends State<MapHomePage> {
         Marker(
           id: 'v${v.id}',
           position: LatLng(v.lat, v.lng),
-          icon: (v.id != null ? _labeledIcons[v.id!] : null) ??
-              MarkerIcons.iconFor(v.category),
+          icon: !_showTitles
+              ? MarkerIcons.iconFor(v.category)
+              : (v.id != null ? _labeledIcons[v.id!] : null) ??
+                  MarkerIcons.iconFor(v.category),
           infoWindow: InfoWindow(title: v.title, snippet: v.visitDates.join(' · ')),
           onTap: () => showVisitDetail(
             context,
@@ -188,12 +192,23 @@ class _MapHomePageState extends State<MapHomePage> {
         ),
     };
     if (_picked != null) {
-      set.add(Marker(id: 'picked', position: _picked!, icon: MarkerIcons.picked));
+      set.add(
+        Marker(
+          id: 'picked',
+          position: _picked!,
+          icon: MarkerIcons.picked,
+          anchor: const Offset(0.5, 1.0),
+          zIndex: 1000,
+          collisionTypes: const <MarkerCollisionType>{},
+        ),
+      );
     }
     return set;
   }
 
   Future<void> _addVisit() async {
+    _userInteracted = true;
+    _pendingLocation = null;
     final target = _picked ?? _center;
     final result = await Navigator.of(context).push<bool>(
       MaterialPageRoute<bool>(
@@ -224,10 +239,10 @@ class _MapHomePageState extends State<MapHomePage> {
     final picked = await Navigator.of(context).push<Visit>(
       MaterialPageRoute<Visit>(builder: (_) => const RecordsPage()),
     );
-    // 列表页可能删除过足迹，返回后必须重新读取，否则地图 Marker 仍是旧快照。
-    final latest = await VisitDb().all();
+    // 列表页可能增删过足迹，返回后必须重新读取并重建带标题的合成图标，
+    // 否则地图 Marker 仍是旧快照（新增足迹会丢失文本框）。
+    await _reload();
     if (!mounted) return;
-    setState(() => _visits = latest);
     if (picked != null) {
       _controller?.moveCamera(
         CameraUpdate.newLatLngZoom(LatLng(picked.lat, picked.lng), 15),
@@ -340,6 +355,8 @@ class _MapHomePageState extends State<MapHomePage> {
       ),
     );
     if (outcome == null) return;
+    _userInteracted = true;
+    _pendingLocation = null;
     final result = outcome.poi;
     // 境外：跳过地图选点（境外卫星图模糊），直接打开添加足迹页
     if (outcome.addDirect) {
@@ -356,12 +373,17 @@ class _MapHomePageState extends State<MapHomePage> {
       if (saved == true) await _reload();
       return;
     }
-    // 境内：照旧移到选点位置并预填，由用户点「添加足迹」继续
+    // 境内：先即时移动相机到位，再落临时大头针。
+    // 若在相机动画中直接添加 annotation，QMapKit 会沿用动画前的投影导致落点错误，
+    // 只有下次缩放刷新才恢复，因此这里必须 await 且 animated:false。
     final target = LatLng(result.lat, result.lng);
-    _controller?.moveCamera(
-      CameraUpdate.newLatLngZoom(target, 16),
-      animated: true,
-    );
+    final controller = _controller;
+    if (controller != null) {
+      await controller.moveCamera(
+        CameraUpdate.newLatLngZoom(target, 16),
+        animated: false,
+      );
+    }
     if (!mounted) return;
     setState(() {
       _picked = target;
@@ -445,14 +467,41 @@ class _MapHomePageState extends State<MapHomePage> {
           ),
         ),
         actions: [
-          PopupMenuButton<MapType>(
+          PopupMenuButton<String>(
             tooltip: '地图图层',
-            onSelected: (type) => setState(() => _mapType = type),
+            onSelected: (value) {
+              if (value == 'normal') {
+                setState(() => _mapType = MapType.normal);
+              } else if (value == 'satellite') {
+                setState(() => _mapType = MapType.satellite);
+              } else if (value == 'dark') {
+                setState(() => _mapType = MapType.dark);
+              }
+            },
             icon: const Icon(Icons.layers_outlined),
-            itemBuilder: (_) => const [
-              PopupMenuItem(value: MapType.normal, child: Text('标准地图')),
-              PopupMenuItem(value: MapType.satellite, child: Text('卫星地图')),
-              PopupMenuItem(value: MapType.dark, child: Text('暗色地图')),
+            itemBuilder: (_) => [
+              const PopupMenuItem(value: 'normal', child: Text('标准地图')),
+              const PopupMenuItem(value: 'satellite', child: Text('卫星地图')),
+              const PopupMenuItem(value: 'dark', child: Text('暗色地图')),
+              PopupMenuItem(
+                // enabled:false 让开关本身可交互，而不会因点整行关闭菜单。
+                enabled: false,
+                child: StatefulBuilder(
+                  builder: (context, setMenuState) => Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      const Text('显示位置标题'),
+                      Switch(
+                        value: _showTitles,
+                        onChanged: (value) {
+                          setState(() => _showTitles = value);
+                          setMenuState(() {});
+                        },
+                      ),
+                    ],
+                  ),
+                ),
+              ),
             ],
           ),
           IconButton(
@@ -502,7 +551,7 @@ class _MapHomePageState extends State<MapHomePage> {
             zoomGesturesEnabled: !_exporting,
             onMapCreated: (controller) {
               _controller = controller;
-              final loc = _pendingLocation;
+              final loc = _userInteracted ? null : _pendingLocation;
               if (loc != null) {
                 controller.updateMyLocation(loc);
                 controller.moveCamera(
@@ -516,6 +565,8 @@ class _MapHomePageState extends State<MapHomePage> {
               _zoom = position.zoom;
             },
             onTap: (latLng) => setState(() {
+                  _userInteracted = true;
+                  _pendingLocation = null;
                   _picked = latLng;
                   _pickedTitle = null;
                   _pickedCity = '';
@@ -778,6 +829,22 @@ class _AddVisitPageState extends State<AddVisitPage> {
     super.dispose();
   }
 
+  /// 首个到访日期沿用 0.3.9 的可修改选择行；其下再「添加日期」追加多次到访。
+  void _setPrimaryDate(String text) {
+    final extra = _dates.skip(1).where((d) => d != text).toList()
+      ..sort((a, b) => b.compareTo(a));
+    _dates = <String>[text, ...extra];
+  }
+
+  Future<void> _pickPrimaryDate() async {
+    final initial = _dates.isEmpty
+        ? DateTime.now()
+        : DateFormat('yyyy-MM-dd').parse(_dates.first);
+    final picked = await showVisitDatePicker(context: context, initial: initial);
+    if (picked == null) return;
+    setState(() => _setPrimaryDate(DateFormat('yyyy-MM-dd').format(picked)));
+  }
+
   Future<void> _addDate() async {
     final initial = _dates.isEmpty
         ? DateTime.now()
@@ -786,8 +853,15 @@ class _AddVisitPageState extends State<AddVisitPage> {
     if (picked == null) return;
     final text = DateFormat('yyyy-MM-dd').format(picked);
     setState(() {
-      if (!_dates.contains(text)) _dates.add(text);
-      _dates.sort((a, b) => b.compareTo(a));
+      final extra = _dates.skip(1).toList();
+      if (text != _dates.first && !extra.contains(text)) {
+        extra.add(text);
+      }
+      extra.sort((a, b) => b.compareTo(a));
+      _dates = <String>[
+        _dates.isEmpty ? text : _dates.first,
+        ...extra,
+      ];
     });
   }
 
@@ -1172,30 +1246,23 @@ class _AddVisitPageState extends State<AddVisitPage> {
               subtitle: const Text('取消勾选则保存足迹时不记录地址'),
             ),
           const SizedBox(height: 12),
-          Row(
-            children: [
-              const Expanded(
-                child: Text(
-                  '到访日期',
-                  style: TextStyle(fontSize: 14, fontWeight: FontWeight.w500),
-                ),
-              ),
-              if (_dates.length > 1)
-                Text(
-                  '共 ${_dates.length} 次',
-                  style: const TextStyle(color: Colors.grey, fontSize: 12),
-                ),
-            ],
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('到访日期'),
+            subtitle: Text(_dates.isEmpty ? '' : _dates.first),
+            trailing: TextButton(
+              onPressed: _pickPrimaryDate,
+              child: const Text('选择'),
+            ),
           ),
-          const SizedBox(height: 8),
           Wrap(
             spacing: 8,
             runSpacing: 8,
             children: [
-              for (final d in _dates)
+              for (final d in _dates.skip(1))
                 InputChip(
                   label: Text(d),
-                  onDeleted: _dates.length > 1 ? () => _removeDate(d) : null,
+                  onDeleted: () => _removeDate(d),
                   deleteIcon: const Icon(Icons.close, size: 16),
                 ),
               ActionChip(

@@ -243,7 +243,9 @@ class RegionBounds {
             anchor.longitude + 6,
           )
         : makeBounds(box[1], box[0], box[3], box[2]);
-    final inRegion = _visitsInBounds(visits, base, nation: nation);
+    // 国家导出只纳入「国家字段」确属目标国家的足迹：中国外接框覆盖冲绳，
+    // 不能再用矩形命中把日本冲绳算进中国。字段缺失的旧数据按坐标反推国家。
+    final inRegion = await _countryVisits(nation, visits);
     // 俄罗斯东西跨度过大，缩放极值下仍无法一屏装下全境：
     // 按用户约定仍走截图，固定横版、比例尺极值，能放下多少算多少。
     if (code == 'RU') {
@@ -258,11 +260,10 @@ class RegionBounds {
       );
     }
     final wide = aspectFor(base) >= _aspectWide;
-    final raw = includeVisits(base, inRegion);
     return RegionScope(
       label: nation,
       level: RegionLevel.country,
-      bounds: fitAspect(raw, aspect: wide ? _aspectWide : _aspectTall, margin: 0.10),
+      bounds: fitAspect(base, aspect: wide ? _aspectWide : _aspectTall, margin: 0.10),
       visits: inRegion,
       renderMode: RegionRenderMode.screenshot,
       // 横版国家（中国、美国、加拿大等）临时横屏截图；竖版国家维持竖屏。
@@ -348,6 +349,57 @@ class RegionBounds {
       if (nation != null && nation != '境外' && v.nation.trim() == nation) return true;
       return false;
     }).toList(growable: false);
+  }
+
+  /// 国家级足迹筛选：严格按 nation 字段匹配目标国家，字段为空时按坐标反推。
+  /// 不再用外接矩形命中，避免中国外接框把冲绳（日本）等邻国足迹纳入。
+  static Future<List<Visit>> _countryVisits(
+    String nation,
+    List<Visit> visits,
+  ) async {
+    final target = nation.trim();
+    final out = <Visit>[];
+    for (final v in visits) {
+      var vn = v.nation.trim();
+      if (vn.isEmpty) {
+        try {
+          final hint = await ReverseGeocoder.instance.lookup(
+            lat: v.lat,
+            lng: v.lng,
+            overseas: _looksOverseas(v.lat, v.lng),
+          );
+          vn = hint.nation.trim();
+        } catch (_) {
+          vn = '';
+        }
+      }
+      if (vn.isNotEmpty && _nationMatches(vn, target)) out.add(v);
+    }
+    return out;
+  }
+
+  static bool _nationMatches(String a, String b) {
+    if (a == b) return true;
+    // 中国香港/中国澳门/中国台湾均为中国的一部分，导出「中国」时一并计入。
+    const chinaNames = <String>{
+      '中国',
+      '中华人民共和国',
+      '中国香港',
+      '香港(中国)',
+      '香港（中国）',
+      '香港',
+      '中国澳门',
+      '澳门(中国)',
+      '澳门（中国）',
+      '澳门',
+      '中国台湾',
+      '台湾(中国)',
+      '台湾（中国）',
+      '台湾',
+    };
+    if (b == '中国' && chinaNames.contains(a)) return true;
+    if (a == '中国' && chinaNames.contains(b)) return true;
+    return false;
   }
 
   /// 境内城市：通过腾讯行政区划接口取该市所有区县中心，得出近似城市外接范围；

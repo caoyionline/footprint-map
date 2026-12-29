@@ -42,9 +42,9 @@ class MarkerIcons {
   /// - 多次到访：「地点名称 · N次」+ 全部日期逐行倒序
   static Future<BitmapDescriptor> labeled(Visit visit) async {
     final dates = visit.visitDates;
-    final title = _ellipsis(visit.title, dates.length > 1 ? 11 : 14);
+    final title = _ellipsis(visit.title, dates.length > 1 ? 8 : 10);
     final titleLine = dates.length > 1 ? '$title · ${dates.length}次' : title;
-    final cacheKey = '${visit.category}|$titleLine|${dates.join(',')}';
+    final cacheKey = 'v2|${visit.category}|$titleLine|${dates.join(',')}';
     final cached = _labeledCache[cacheKey];
     if (cached != null) return cached;
 
@@ -53,20 +53,20 @@ class MarkerIcons {
       for (final d in dates) (text: d, isTitle: false),
     ];
     const iconPt = mapSize;
-    const haloPt = 1.8;
-    const linePt = 15.0;
-    const padX = 8.0;
-    const padY = 5.0;
-    const gapPt = 2.0;
-    const outerPad = 4.0;
+    const haloPt = 0.9;
+    const linePt = 12.5;
+    const padX = 6.0;
+    const padY = 3.5;
+    const gapPt = 1.5;
+    const outerPad = 3.0;
 
+    // 第一遍：以足够宽约束测量每行真实宽度，据此决定文本框宽度。
     var maxLineW = 0.0;
-    final paragraphs = <ui.Paragraph>[];
     for (final line in lines) {
       final builder = ui.ParagraphBuilder(
         ui.ParagraphStyle(
           textAlign: ui.TextAlign.center,
-          fontSize: (line.isTitle ? 12.0 : 11.0) * _scale,
+          fontSize: (line.isTitle ? 10.0 : 9.0) * _scale,
           fontWeight: line.isTitle ? ui.FontWeight.w500 : ui.FontWeight.w400,
         ),
       )..pushStyle(
@@ -78,14 +78,38 @@ class MarkerIcons {
         );
       builder.addText(line.text);
       final para = builder.build()..layout(ui.ParagraphConstraints(width: 1000));
-      paragraphs.add(para);
       maxLineW = math.max(maxLineW, para.longestLine / _scale);
     }
 
     final boxW = math.min(
-      math.max(maxLineW + padX * 2, iconPt + haloPt * 2 + 8),
-      190.0,
+      math.max(maxLineW + padX * 2, iconPt + haloPt * 2 + 6),
+      150.0,
     );
+
+    // 第二遍：按文本框实际宽度重新排版，textAlign.center 才会真正居中，
+    // 否则文字会被画在框右侧数百像素外（白框/裁切的根因）。
+    final paragraphs = <ui.Paragraph>[];
+    for (var i = 0; i < lines.length; i++) {
+      final line = lines[i];
+      final builder = ui.ParagraphBuilder(
+        ui.ParagraphStyle(
+          textAlign: ui.TextAlign.center,
+          fontSize: (line.isTitle ? 10.0 : 9.0) * _scale,
+          fontWeight: line.isTitle ? ui.FontWeight.w500 : ui.FontWeight.w400,
+        ),
+      )..pushStyle(
+          ui.TextStyle(
+            color: line.isTitle
+                ? const ui.Color(0xFF222222)
+                : const ui.Color(0xFF555555),
+          ),
+        );
+      builder.addText(line.text);
+      paragraphs.add(
+        builder.build()
+          ..layout(ui.ParagraphConstraints(width: boxW * _scale)),
+      );
+    }
     final boxH = lines.length * linePt + padY * 2;
     final totalW = math.max(boxW, iconPt + haloPt * 2) + outerPad * 2;
     final totalH = outerPad + boxH + gapPt + haloPt * 2 + iconPt + outerPad;
@@ -110,7 +134,7 @@ class MarkerIcons {
       iconPt * _scale,
     );
 
-    // 用白色剪影沿水滴轮廓八个方向外扩，形成贴合形状的 1.8pt 白边。
+    // 用白色剪影沿水滴轮廓八个方向外扩，形成贴合形状的 0.9pt 细白边。
     final haloPaint = ui.Paint()
       ..colorFilter = ui.ColorFilter.mode(
         const ui.Color(0xFFFFFFFF),
@@ -142,7 +166,7 @@ class MarkerIcons {
           boxW * _scale,
           boxH * _scale,
         ),
-        ui.Radius.circular(6 * _scale),
+        ui.Radius.circular(5 * _scale),
       ),
       ui.Paint()..color = const ui.Color(0xF5FFFFFF),
     );
@@ -154,19 +178,22 @@ class MarkerIcons {
           boxW * _scale,
           boxH * _scale,
         ),
-        ui.Radius.circular(6 * _scale),
+        ui.Radius.circular(5 * _scale),
       ),
       ui.Paint()
         ..color = const ui.Color(0x40888888)
         ..style = ui.PaintingStyle.stroke
-        ..strokeWidth = 1.5,
+        ..strokeWidth = 1.2,
     );
     for (var i = 0; i < paragraphs.length; i++) {
+      final para = paragraphs[i];
+      final rowTop = (boxTop + padY + i * linePt) * _scale;
+      final rowH = linePt * _scale;
       canvas.drawParagraph(
-        paragraphs[i],
+        para,
         ui.Offset(
           boxLeft * _scale,
-          (boxTop + padY + i * linePt - 1.0) * _scale,
+          rowTop + (rowH - para.height) / 2,
         ),
       );
     }

@@ -44,7 +44,7 @@ class MarkerIcons {
     final dates = visit.visitDates;
     final title = _ellipsis(visit.title, dates.length > 1 ? 8 : 10);
     final titleLine = dates.length > 1 ? '$title · ${dates.length}次' : title;
-    final cacheKey = 'v2|${visit.category}|$titleLine|${dates.join(',')}';
+    final cacheKey = 'v3|${visit.category}|$titleLine|${dates.join(',')}';
     final cached = _labeledCache[cacheKey];
     if (cached != null) return cached;
 
@@ -158,6 +158,17 @@ class MarkerIcons {
       ui.Paint()..filterQuality = ui.FilterQuality.high,
     );
 
+    // 文本框（背景 + 描边 + 文字）整体 30% 不透明度，水滴图标保持不透明。
+    // saveLayer 的层 Paint 以 0x4D（30%）乘算整层 alpha，避免逐个元素手算出错。
+    canvas.saveLayer(
+      ui.Rect.fromLTWH(
+        (boxLeft - 2) * _scale,
+        (boxTop - 2) * _scale,
+        (boxW + 4) * _scale,
+        (boxH + 4) * _scale,
+      ),
+      ui.Paint()..color = const ui.Color(0x4DFFFFFF),
+    );
     canvas.drawRRect(
       ui.RRect.fromRectAndRadius(
         ui.Rect.fromLTWH(
@@ -197,6 +208,7 @@ class MarkerIcons {
         ),
       );
     }
+    canvas.restore();
 
     final picture = recorder.endRecording();
     final image = await picture.toImage(

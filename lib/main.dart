@@ -172,7 +172,9 @@ class _MapHomePageState extends State<MapHomePage> {
     final set = <Marker>{
       for (final v in _visits)
         Marker(
-          id: 'v${v.id}',
+          // id 绑定分类与标题开关：改类型后 id 变化，插件走原生「移除+新增」，
+          // 绕开 changeMarkers 原地更新对 QAnnotationView.image 刷新不稳定的问题。
+          id: 'v${v.id}_${v.category}_${_showTitles ? 't' : 'n'}',
           position: LatLng(v.lat, v.lng),
           icon: !_showTitles
               ? MarkerIcons.iconFor(v.category)
@@ -273,6 +275,10 @@ class _MapHomePageState extends State<MapHomePage> {
       _exporting = true;
       _exportProgress = '正在准备底图';
     });
+    // 等原生层收到 myLocationStyleOptions=null 与手势关闭后再取景，
+    // 避免定位蓝点或残留旋转进入截图。
+    await WidgetsBinding.instance.endOfFrame;
+    await Future<void>.delayed(const Duration(milliseconds: 200));
     try {
       final scope = await scopeBuilder();
       final result = await MapExport(
@@ -545,10 +551,14 @@ class _MapHomePageState extends State<MapHomePage> {
             ),
             initialCameraPosition: CameraPosition(target: _center, zoom: 12),
             mapType: _mapType,
-            myLocationStyleOptions: _myLocationStyle,
+            // 导出瞬间关闭定位蓝点（iOS 端 enabled=NO 并执行 removeAll）与旋转/倾斜手势，
+            // 确保 takeSnapshot 不出现实时位置光标，也不带用户手势造成的转向。
+            myLocationStyleOptions: _exporting ? null : _myLocationStyle,
             labelsEnabled: !_exporting,
             scrollGesturesEnabled: !_exporting,
             zoomGesturesEnabled: !_exporting,
+            rotateGesturesEnabled: !_exporting,
+            tiltGesturesEnabled: !_exporting,
             onMapCreated: (controller) {
               _controller = controller;
               final loc = _userInteracted ? null : _pendingLocation;
@@ -1554,6 +1564,7 @@ class _RecordsPageState extends State<RecordsPage> {
     required String tooltip,
     required VoidCallback onTap,
     required Widget child,
+    double size = 36,
   }) {
     final cs = Theme.of(context).colorScheme;
     return Tooltip(
@@ -1561,8 +1572,8 @@ class _RecordsPageState extends State<RecordsPage> {
       child: InkWell(
         onTap: onTap,
         child: Container(
-          width: 36,
-          height: 36,
+          width: size,
+          height: size,
           alignment: Alignment.center,
           decoration: BoxDecoration(
             shape: BoxShape.circle,
@@ -1574,10 +1585,138 @@ class _RecordsPageState extends State<RecordsPage> {
     );
   }
 
+  /// 横屏行：严格三等分（图标+标题 / 缩略图最多8张可滑 / 三按钮水平居中）。
+  Widget _landscapeRow(
+    BuildContext context,
+    Visit v,
+    List<String> photos,
+    ColorScheme cs,
+  ) {
+    return Row(
+      children: [
+        Expanded(
+          child: Row(
+            children: [
+              Image(
+                image: AssetImage(
+                  'assets/markers/marker_${v.placeCategory.key}.png',
+                ),
+                width: 26,
+                height: 26,
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      v.title,
+                      style: const TextStyle(fontSize: 14),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      v.visitCount > 1
+                          ? '${v.date} · 共 ${v.visitCount} 次'
+                          : v.date,
+                      style: const TextStyle(fontSize: 11),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+        Expanded(
+          child: photos.isEmpty
+              ? const SizedBox.shrink()
+              : SizedBox(
+                  height: 28,
+                  // 26pt + 3pt 间距：8 张共 229pt，在横屏 1/3 区内可同屏展示并继续横滑。
+                  child: ListView.separated(
+                    scrollDirection: Axis.horizontal,
+                    itemCount: photos.length,
+                    separatorBuilder: (_, __) => const SizedBox(width: 3),
+                    itemBuilder: (_, p) => ClipRRect(
+                      borderRadius: BorderRadius.circular(4),
+                      child: Image.file(
+                        File(photos[p]),
+                        width: 26,
+                        height: 26,
+                        fit: BoxFit.cover,
+                      ),
+                    ),
+                  ),
+                ),
+        ),
+        Expanded(
+          child: Center(
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                _circleAction(
+                  context: context,
+                  tooltip: '在地图中查看',
+                  size: 32,
+                  onTap: () => Navigator.of(context).pop(v),
+                  child: Transform.translate(
+                    offset: const Offset(-2, 0),
+                    child: CustomPaint(
+                      size: const Size(18, 18),
+                      painter: _PaperPlanePainter(color: cs.onSurfaceVariant),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                _circleAction(
+                  context: context,
+                  tooltip: '编辑足迹',
+                  size: 32,
+                  onTap: () => _edit(v),
+                  child: CustomPaint(
+                    size: const Size(20, 20),
+                    painter: _PencilPainter(color: cs.onSurfaceVariant),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Builder(
+                  builder: (btnCtx) => _circleAction(
+                    context: context,
+                    tooltip: '删除',
+                    size: 32,
+                    onTap: () => _confirmDelete(btnCtx, v),
+                    child: Icon(
+                      Icons.delete_outline,
+                      size: 18,
+                      color: cs.onSurfaceVariant,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(title: const Text('我的足迹')),
+    final landscape =
+        MediaQuery.of(context).size.width > MediaQuery.of(context).size.height;
+    final scaffold = Scaffold(
+      appBar: AppBar(
+        toolbarHeight: landscape ? 38 : kToolbarHeight,
+        centerTitle: false,
+        title: Text(
+          '我的足迹',
+          style: landscape ? const TextStyle(fontSize: 16) : null,
+        ),
+      ),
       body: _visits.isEmpty
           ? const Center(child: Text('还没有足迹'))
           : ListView.builder(
@@ -1595,8 +1734,15 @@ class _RecordsPageState extends State<RecordsPage> {
                     onEdit: () => _edit(v),
                   ),
                   child: Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
-                    child: Row(
+                    padding: EdgeInsets.fromLTRB(
+                      landscape ? 12 : 16,
+                      10,
+                      landscape ? 12 : 16,
+                      10,
+                    ),
+                    child: landscape
+                        ? _landscapeRow(context, v, photos, cs)
+                        : Row(
                       children: [
                         Image(
                           image: AssetImage(
@@ -1708,6 +1854,8 @@ class _RecordsPageState extends State<RecordsPage> {
               },
             ),
     );
+    // 横屏时整页避开灵动岛与左右安全区；竖屏保持原有布局。
+    return landscape ? SafeArea(child: scaffold) : scaffold;
   }
 }
 

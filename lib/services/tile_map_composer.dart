@@ -321,8 +321,8 @@ class TileMapComposer {
     required int outH,
   }) {
     if (visits.isEmpty) return;
-    // 相对旧版 28pt 缩至 24pt（30 → 35），并加贴合水滴轮廓的白边。
-    final size = (math.min(outW, outH) / 35.0).clamp(24.0, 50.0).toDouble();
+    // 相对 24pt 口径同比缩至 20pt（35 → 42），并加贴合水滴轮廓的白边。
+    final size = (math.min(outW, outH) / 42.0).clamp(20.0, 42.0).toDouble();
     final haloPaint = ui.Paint()
       ..colorFilter = ui.ColorFilter.mode(
         const ui.Color(0xFFFFFFFF),

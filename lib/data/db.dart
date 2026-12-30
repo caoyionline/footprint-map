@@ -5,6 +5,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:sqflite/sqflite.dart';
 
 import '../models/visit.dart';
+import 'photo_store.dart';
 
 class VisitDb {
   static final VisitDb _instance = VisitDb._();
@@ -74,7 +75,33 @@ class VisitDb {
   Future<List<Visit>> all() async {
     final db = await _open();
     final rows = await db.query('visits', orderBy: 'date DESC, id DESC');
-    return rows.map(Visit.fromMap).toList();
+    final store = PhotoStore();
+    final out = <Visit>[];
+    for (final row in rows) {
+      var visit = Visit.fromMap(row);
+      // 懒迁移：把旧版含容器 UUID 的绝对路径改为相对文件名并回写数据库，
+      // 保证覆盖安装 / 重签 / 备份后仍能读到当前沙盒里的同一批照片。
+      final normalized = store.normalizeRefs(visit.photos);
+      if (normalized.length != visit.photos.length ||
+          !_sameList(normalized, visit.photos)) {
+        visit = visit.copyWith(photos: normalized);
+        await db.update(
+          {'photos': normalized.join(',')},
+          where: 'id = ?',
+          whereArgs: [visit.id],
+        );
+      }
+      out.add(visit);
+    }
+    return out;
+  }
+
+  static bool _sameList(List<String> a, List<String> b) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i] != b[i]) return false;
+    }
+    return true;
   }
 
   Future<int> insert(Visit visit) async {

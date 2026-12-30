@@ -37,6 +37,7 @@ Future<void> main() async {
   await TencentMapInitializer.setAgreePrivacy(true);
   await TencentMapInitializer.start();
   await LocationService.instance.load();
+  await PhotoStore().init();
   runApp(const FootprintApp());
 }
 
@@ -81,10 +82,6 @@ class _MapHomePageState extends State<MapHomePage> {
   bool _exporting = false;
   String _exportProgress = '正在生成地图';
   TencentMapLocation? _pendingLocation;
-  final MyLocationStyleOptions _myLocationStyle = MyLocationStyleOptions(
-    true,
-    myLocationType: MyLocationType.followNoCenter,
-  );
 
   @override
   void initState() {
@@ -118,14 +115,20 @@ class _MapHomePageState extends State<MapHomePage> {
       _pendingLocation = loc;
       _center = target;
       _zoom = 15;
+      // 启动即以临时大头针落在当前位置（不显示系统定位蓝点）。
+      _picked = target;
+      _pickedTitle = null;
+      _pickedCity = '';
+      _pickedNation = '';
+      _pickedAddress = '';
       final controller = _controller;
       if (controller != null) {
-        await controller.updateMyLocation(loc);
         await controller.moveCamera(
           CameraUpdate.newLatLngZoom(target, 15),
           animated: false,
         );
       }
+      if (mounted) setState(() {});
     } catch (_) {
       // 定位失败时静默回退默认位置，不阻塞进入地图。
     }
@@ -312,16 +315,18 @@ class _MapHomePageState extends State<MapHomePage> {
           DeviceOrientation.portraitUp,
         ]);
       } catch (_) {}
-      // 截图链路会移动相机，导出结束后恢复到原位。
+      // 截图链路会移动相机；导出结束后回到临时大头针锚点（无锚点时回原位），
+      // 避免导出新西兰后视图跳回旧位置、让人误以为大头针移不过去。
+      final restoreTarget = _picked ?? savedCenter;
       try {
         controller.moveCamera(
-          CameraUpdate.newLatLngZoom(savedCenter, savedZoom),
+          CameraUpdate.newLatLngZoom(restoreTarget, savedZoom),
           animated: false,
         );
       } catch (_) {}
       if (mounted) {
         setState(() {
-          _center = savedCenter;
+          _center = restoreTarget;
           _zoom = savedZoom;
           _exporting = false;
         });
@@ -364,8 +369,26 @@ class _MapHomePageState extends State<MapHomePage> {
     _userInteracted = true;
     _pendingLocation = null;
     final result = outcome.poi;
-    // 境外：跳过地图选点（境外卫星图模糊），直接打开添加足迹页
+    // 境外：先即时移镜并落临时大头针（作为国家/城市导出锚点），
+    // 再直接打开添加足迹页；取消添加时大头针仍留在该位置。
     if (outcome.addDirect) {
+      final target = LatLng(result.lat, result.lng);
+      final controller = _controller;
+      if (controller != null) {
+        await controller.moveCamera(
+          CameraUpdate.newLatLngZoom(target, 12),
+          animated: false,
+        );
+      }
+      if (!mounted) return;
+      setState(() {
+        _picked = target;
+        _pickedTitle = result.title;
+        _pickedCity = result.city;
+        _pickedNation = result.nation;
+        _pickedAddress = result.address;
+        _center = target;
+      });
       final saved = await Navigator.of(context).push<bool>(
         MaterialPageRoute<bool>(
           builder: (_) => AddVisitPage(
@@ -376,7 +399,13 @@ class _MapHomePageState extends State<MapHomePage> {
               ),
         ),
       );
-      if (saved == true) await _reload();
+      if (saved == true) {
+        await _reload();
+        setState(() {
+          _picked = null;
+          _pickedTitle = null;
+        });
+      }
       return;
     }
     // 境内：先即时移动相机到位，再落临时大头针。
@@ -551,9 +580,8 @@ class _MapHomePageState extends State<MapHomePage> {
             ),
             initialCameraPosition: CameraPosition(target: _center, zoom: 12),
             mapType: _mapType,
-            // 导出瞬间关闭定位蓝点（iOS 端 enabled=NO 并执行 removeAll）与旋转/倾斜手势，
-            // 确保 takeSnapshot 不出现实时位置光标，也不带用户手势造成的转向。
-            myLocationStyleOptions: _exporting ? null : _myLocationStyle,
+            // 全程不启用定位蓝点图层：启动当前位置以临时大头针表示。
+            // 导出瞬间同时关闭旋转/倾斜手势，确保 takeSnapshot 不带用户手势转向。
             labelsEnabled: !_exporting,
             scrollGesturesEnabled: !_exporting,
             zoomGesturesEnabled: !_exporting,
@@ -563,11 +591,12 @@ class _MapHomePageState extends State<MapHomePage> {
               _controller = controller;
               final loc = _userInteracted ? null : _pendingLocation;
               if (loc != null) {
-                controller.updateMyLocation(loc);
+                _picked = loc.latLng;
                 controller.moveCamera(
                   CameraUpdate.newLatLngZoom(loc.latLng, 15),
                   animated: false,
                 );
+                if (mounted) setState(() {});
               }
             },
             onCameraMoveEnd: (position) {
@@ -740,7 +769,7 @@ void showVisitDetail(BuildContext context, Visit visit, {VoidCallback? onEdit}) 
             const SizedBox(height: 16),
             ...() {
               final existing = visit.photos
-                  .where((p) => File(p).existsSync())
+                  .where((p) => PhotoStore().exists(p))
                   .toList(growable: false);
               if (existing.isEmpty) {
                 return const [
@@ -819,7 +848,7 @@ class _AddVisitPageState extends State<AddVisitPage> {
     _addressCtl = TextEditingController(text: editing?.address ?? widget.initialAddress);
     _note.text = editing?.note ?? '';
     if (editing != null) {
-      _photos.addAll(editing.photos.where((path) => File(path).existsSync()));
+      _photos.addAll(editing.photos.where((path) => PhotoStore().exists(path)));
     }
     _recordAddress = !_overseas;
     // 新增足迹首屏异步反推国家/城市；编辑模式保留已有内容，不自动覆盖。
@@ -1065,7 +1094,7 @@ class _AddVisitPageState extends State<AddVisitPage> {
           ClipRRect(
             borderRadius: BorderRadius.circular(6),
             child: Image.file(
-              File(_photos[i]),
+              PhotoStore().file(_photos[i]),
               width: 72,
               height: 72,
               fit: BoxFit.cover,
@@ -1375,7 +1404,7 @@ class _PhotoGalleryState extends State<_PhotoGallery> {
                   alignment: Alignment.center,
                   // contain：完整显示照片，竖版保持竖版，不拉伸不裁切。
                   child: Image.file(
-                    File(widget.paths[i]),
+                    PhotoStore().file(widget.paths[i]),
                     fit: BoxFit.contain,
                     width: double.infinity,
                     height: double.infinity,
@@ -1644,7 +1673,7 @@ class _RecordsPageState extends State<RecordsPage> {
                     itemBuilder: (_, p) => ClipRRect(
                       borderRadius: BorderRadius.circular(4),
                       child: Image.file(
-                        File(photos[p]),
+                        PhotoStore().file(photos[p]),
                         width: 26,
                         height: 26,
                         fit: BoxFit.cover,
@@ -1706,12 +1735,23 @@ class _RecordsPageState extends State<RecordsPage> {
 
   @override
   Widget build(BuildContext context) {
-    final landscape =
-        MediaQuery.of(context).size.width > MediaQuery.of(context).size.height;
+    final media = MediaQuery.of(context);
+    final landscape = media.size.width > media.size.height;
+    // 横屏背景整页铺满：不把 Scaffold 包在 SafeArea 里（那会露出无背景的留白边），
+    // 只把安全区边距加在标题、行内容与底部，三个功能按钮仍避开灵动岛。
+    final rowPad = landscape
+        ? EdgeInsets.fromLTRB(
+            media.padding.left + 12,
+            10,
+            media.padding.right + 12,
+            10,
+          )
+        : const EdgeInsets.fromLTRB(16, 10, 16, 10);
     final scaffold = Scaffold(
       appBar: AppBar(
         toolbarHeight: landscape ? 38 : kToolbarHeight,
         centerTitle: false,
+        titleSpacing: landscape ? media.padding.left + 16 : null,
         title: Text(
           '我的足迹',
           style: landscape ? const TextStyle(fontSize: 16) : null,
@@ -1720,11 +1760,14 @@ class _RecordsPageState extends State<RecordsPage> {
       body: _visits.isEmpty
           ? const Center(child: Text('还没有足迹'))
           : ListView.builder(
+              padding: EdgeInsets.only(
+                bottom: landscape ? media.padding.bottom : 0,
+              ),
               itemCount: _visits.length,
               itemBuilder: (_, i) {
                 final v = _visits[i];
                 final photos = v.photos
-                    .where((path) => File(path).existsSync())
+                    .where((path) => PhotoStore().exists(path))
                     .toList(growable: false);
                 final cs = Theme.of(context).colorScheme;
                 return InkWell(
@@ -1734,12 +1777,7 @@ class _RecordsPageState extends State<RecordsPage> {
                     onEdit: () => _edit(v),
                   ),
                   child: Padding(
-                    padding: EdgeInsets.fromLTRB(
-                      landscape ? 12 : 16,
-                      10,
-                      landscape ? 12 : 16,
-                      10,
-                    ),
+                    padding: rowPad,
                     child: landscape
                         ? _landscapeRow(context, v, photos, cs)
                         : Row(
@@ -1794,7 +1832,7 @@ class _RecordsPageState extends State<RecordsPage> {
                                     itemBuilder: (_, p) => ClipRRect(
                                       borderRadius: BorderRadius.circular(4),
                                       child: Image.file(
-                                        File(photos[p]),
+                                        PhotoStore().file(photos[p]),
                                         width: 34,
                                         height: 34,
                                         fit: BoxFit.cover,
@@ -1854,8 +1892,7 @@ class _RecordsPageState extends State<RecordsPage> {
               },
             ),
     );
-    // 横屏时整页避开灵动岛与左右安全区；竖屏保持原有布局。
-    return landscape ? SafeArea(child: scaffold) : scaffold;
+    return scaffold;
   }
 }
 

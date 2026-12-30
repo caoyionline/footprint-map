@@ -6,6 +6,12 @@ import 'package:image_picker/image_picker.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
+/// 照片本地存储：数据库只保存「相对文件名」，运行时统一按当前 App 沙盒解析。
+///
+/// 背景：iOS 覆盖安装 / Sideloadly 重签迁移容器目录后，Documents 里的照片文件
+/// 会随数据一起迁到新容器，但旧版本把含旧容器 UUID 的绝对路径写进了 SQLite，
+/// 导致所有 File(path).existsSync() 判为不存在、照片集体「消失」。
+/// 改为相对文件名后，容器 UUID 变化不再影响照片读取。
 class PhotoStore {
   static final PhotoStore _instance = PhotoStore._();
   factory PhotoStore() => _instance;
@@ -19,14 +25,70 @@ class PhotoStore {
   static const List<int> _sideSteps = <int>[1280, 1024, 800, 640, 480, 320];
   static const List<int> _qualitySteps = <int>[82, 70, 58, 46, 34, 24];
 
+  String? _docsPath;
+
+  /// 在 main() 启动阶段缓存文档目录，供全 App 同步解析照片路径。
+  Future<void> init() async {
+    final docs = await getApplicationDocumentsDirectory();
+    _docsPath = docs.path;
+    if (!await Directory(p.join(docs.path, 'photos')).exists()) {
+      await Directory(p.join(docs.path, 'photos')).create(recursive: true);
+    }
+  }
+
   Future<Directory> _photoDir() async {
     final docs = await getApplicationDocumentsDirectory();
+    _docsPath = docs.path;
     final dir = Directory(p.join(docs.path, 'photos'));
     if (!await dir.exists()) await dir.create(recursive: true);
     return dir;
   }
 
   Future<Directory> photoDir() => _photoDir();
+
+  /// 把数据库/备份里的引用（旧绝对路径或新相对文件名）解析为当前沙盒文件。
+  File file(String ref) {
+    final name = p.basename(ref.replaceAll('\\', '/'));
+    final docs = _docsPath;
+    if (docs == null || name.isEmpty) return File(ref);
+    return File(p.join(docs, 'photos', name));
+  }
+
+  bool exists(String ref) => file(ref).existsSync();
+
+  /// 将旧版绝对路径批量归一化为相对文件名；若当前 photos 目录找不到同名文件，
+  /// 但旧绝对路径依然可读，则把文件复制进当前目录，保证跨容器迁移不丢照片。
+  List<String> normalizeRefs(Iterable<String> refs) {
+    final out = <String>[];
+    final dir = _docsPath == null ? null : Directory(p.join(_docsPath!, 'photos'));
+    for (final ref in refs) {
+      if (ref.isEmpty) continue;
+      final name = p.basename(ref.replaceAll('\\', '/'));
+      if (name.isEmpty || dir == null) {
+        out.add(ref);
+        continue;
+      }
+      final target = File(p.join(dir.path, name));
+      if (!target.existsSync() && p.isAbsolute(ref) && File(ref).existsSync()) {
+        try {
+          target.writeAsBytesSync(File(ref).readAsBytesSync());
+        } catch (_) {
+          // 复制失败时保留文件名，不阻断读取其余照片。
+        }
+      }
+      out.add(name);
+    }
+    return out;
+  }
+
+  /// 写入压缩后的 JPEG，返回相对文件名（不含目录）。
+  Future<String> saveBytes(Uint8List bytes) async {
+    final dir = await _photoDir();
+    final name = '${DateTime.now().microsecondsSinceEpoch}.jpg';
+    final dest = File(p.join(dir.path, name));
+    await dest.writeAsBytes(bytes, flush: true);
+    return name;
+  }
 
   ///iOS 首次调用系统多选图偶发返回空列表：仅本次进程内第一次选图自动重试一次，
   ///避免用户首次选图“点了等于没点”。后续不再重试，防止取消时反复弹相册。
@@ -38,6 +100,7 @@ class PhotoStore {
         imageQuality: 85,
       );
 
+  /// 返回相对文件名列表，供写入 SQLite 的 photos 字段。
   Future<List<String>> pickAndSave() async {
     final picker = ImagePicker();
     // 选图阶段先让系统做一次尺寸/质量压缩，减少后续重复编码成本。
@@ -48,14 +111,10 @@ class PhotoStore {
     }
     if (picked.isEmpty) return <String>[];
 
-    final dir = await _photoDir();
     final saved = <String>[];
     for (final x in picked) {
       final bytes = await _compressToLimit(File(x.path));
-      final name = '${DateTime.now().microsecondsSinceEpoch}.jpg';
-      final dest = p.join(dir.path, name);
-      await File(dest).writeAsBytes(bytes, flush: true);
-      saved.add(dest);
+      saved.add(await saveBytes(bytes));
     }
     return saved;
   }
@@ -90,9 +149,9 @@ class PhotoStore {
     return source.readAsBytes();
   }
 
-  Future<void> remove(String path) async {
-    final file = File(path);
-    if (await file.exists()) await file.delete();
+  Future<void> remove(String ref) async {
+    final target = file(ref);
+    if (await target.exists()) await target.delete();
   }
 
   Future<Directory> exportDir() async {

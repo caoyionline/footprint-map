@@ -17,7 +17,7 @@ class BackupService {
       final map = v.toMap();
       final files = <Map<String, dynamic>>[];
       for (final path in v.photos) {
-        final file = File(path);
+        final file = PhotoStore().file(path);
         if (await file.exists()) {
           files.add(<String, dynamic>{
             'name': p.basename(path),
@@ -66,7 +66,8 @@ class BackupService {
           final name = '${DateTime.now().microsecondsSinceEpoch}_${restoredPaths.length}.jpg';
           final target = File(p.join(photoDir.path, name));
           await target.writeAsBytes(bytes);
-          restoredPaths.add(target.path);
+          // 只存相对文件名，避免换机/重签后容器 UUID 变化导致路径失效。
+          restoredPaths.add(name);
         }
       }
 
@@ -74,7 +75,9 @@ class BackupService {
       // 新格式备份已内嵌照片，不再复用 JSON 里的旧绝对路径，避免同机恢复时照片重复。
       final kept = rawFiles is List
           ? <String>[]
-          : base.photos.where((path) => File(path).existsSync()).toList();
+          : PhotoStore().normalizeRefs(
+              base.photos.where((path) => PhotoStore().exists(path)),
+            );
       // 不带 id 插入：备份里的 id 与目标库现有主键可能冲突。
       final allDates = base.visitDates;
       await VisitDb().insert(Visit(

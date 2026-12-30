@@ -5,7 +5,7 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/services.dart'
     show DeviceOrientation, SystemChrome, rootBundle;
-import 'package:flutter/widgets.dart' show EdgeInsets, WidgetsBinding;
+import 'package:flutter/widgets.dart' show WidgetsBinding;
 import 'package:flutter_tencent_map/flutter_tencent_map.dart';
 import 'package:gal/gal.dart';
 import 'package:path/path.dart' as p;
@@ -160,21 +160,10 @@ class MapExport {
           animated: false,
         );
       } else {
-        // 让 scope.bounds 精确铺满最终相框的中心裁切区（3:2 或 2:3）：
-        // 用 edgePadding 抵消屏幕其余部分，杜绝「整屏 fit 后再中心裁切」
-        // 造成的城市范围失真、外框线/压暗偏移，以及逐级 zoomOut 把比例推得过大。
+        // 让 scope.bounds 精确铺满最终相框的中心裁切区（3:2 或 2:3）。
         final targetAspect = scope.wide ? 3 / 2 : 2 / 3;
         final safe = _centerAspectRect(live.width, live.height, targetAspect);
-        final edge = EdgeInsets.fromLTRB(
-          safe.left,
-          safe.top,
-          live.width - safe.right,
-          live.height - safe.bottom,
-        );
-        await controller.moveCamera(
-          CameraUpdate.newLatLngBounds(scope.bounds, edge),
-          animated: false,
-        );
+        await _fitBoundsToCrop(scope.bounds, center, safe);
       }
       // 等待相机移动、瓦片渲染与文字标注开关生效。
       await Future<void>.delayed(const Duration(milliseconds: 1700));
@@ -238,6 +227,92 @@ class MapExport {
   ui.Size _logicalSize() {
     final view = WidgetsBinding.instance.platformDispatcher.views.first;
     return view.physicalSize / view.devicePixelRatio;
+  }
+
+  /// 返回目标范围四角在当前地图视图上的屏幕包围盒（逻辑点）。
+  Future<ui.Rect?> _boundsScreenRect(LatLngBounds bounds) async {
+    final sw = bounds.southwest;
+    final ne = bounds.northeast;
+    final pts = await controller.getScreenCoordinates(<LatLng>[
+      sw,
+      LatLng(sw.latitude, ne.longitude),
+      ne,
+      LatLng(ne.latitude, sw.longitude),
+    ]);
+    if (pts.length != 4) return null;
+    for (final pt in pts) {
+      if (!pt.x.isFinite || !pt.y.isFinite) return null;
+    }
+    var left = pts[0].x;
+    var right = pts[0].x;
+    var top = pts[0].y;
+    var bottom = pts[0].y;
+    for (final pt in pts) {
+      left = math.min(left, pt.x);
+      right = math.max(right, pt.x);
+      top = math.min(top, pt.y);
+      bottom = math.max(bottom, pt.y);
+    }
+    return ui.Rect.fromLTRB(left, top, right, bottom);
+  }
+
+  /// 用实测屏幕坐标 + 解析缩放把 [bounds] 精确铺满最终裁切区 [safe]（中心即 [center]）。
+  ///
+  /// 不依赖原生 newLatLngBounds/setRegion:edgePadding:：iOS 插件用「线性经纬度跨度」
+  /// 拟合范围，在高纬度国家（如新西兰约 -40°）与墨卡托投影偏差明显，会出现
+  /// 标题是新西兰但地图取景错位、范围不对的问题。墨卡托下缩放 ±1 级屏幕跨度严格
+  /// ×2，因此固定 zoom=6 标定一次 + 最多 4 轮收敛即可精确命中 3:2 / 2:3 裁切区。
+  Future<void> _fitBoundsToCrop(
+    LatLngBounds bounds,
+    LatLng center,
+    ui.Rect safe,
+  ) async {
+    const calibZoom = 6.0;
+    await controller.moveCamera(
+      CameraUpdate.newCameraPosition(
+        CameraPosition(target: center, zoom: calibZoom, bearing: 0, tilt: 0),
+      ),
+      animated: false,
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 350));
+    final probe = await _boundsScreenRect(bounds);
+    double zoom;
+    if (probe == null || probe.width < 0.5 || probe.height < 0.5) {
+      await controller.moveCamera(
+        CameraUpdate.newLatLngZoom(center, 3.0),
+        animated: false,
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 350));
+      zoom = 3.0;
+    } else {
+      final ratio = math.min(
+        (safe.width * 0.88) / probe.width,
+        (safe.height * 0.88) / probe.height,
+      );
+      zoom = (calibZoom + math.log(ratio) / math.ln2).clamp(3.0, 18.0);
+    }
+    for (var i = 0; i < 4; i++) {
+      await controller.moveCamera(
+        CameraUpdate.newLatLngZoom(center, zoom),
+        animated: false,
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      final rect = await _boundsScreenRect(bounds);
+      if (rect == null || rect.width < 0.5 || rect.height < 0.5) break;
+      final ratio = math.min(
+        (safe.width * 0.88) / rect.width,
+        (safe.height * 0.88) / rect.height,
+      );
+      final delta = math.log(ratio) / math.ln2;
+      if (delta.abs() < 0.08) break;
+      final next = (zoom + delta.clamp(-3.0, 3.0)).clamp(3.0, 18.0);
+      if ((next - zoom).abs() < 0.02) break;
+      zoom = next;
+    }
+    await controller.moveCamera(
+      CameraUpdate.newLatLngZoom(center, zoom),
+      animated: false,
+    );
   }
 
   Future<void> _waitForLandscape() async {
@@ -328,7 +403,8 @@ class MapExport {
         const ui.Color(0xFFFFFFFF),
         ui.BlendMode.srcIn,
       );
-    final haloR = 1.5 * posScale;
+    // 0.9pt 细白边，与主地图 20pt 标记一致（原 1.5pt 偏粗）。
+    final haloR = 0.9 * posScale;
     for (var i = 0; i < visits.length && i < pts.length; i++) {
       final icon = icons[visits[i].placeCategory.key];
       if (icon == null) continue;

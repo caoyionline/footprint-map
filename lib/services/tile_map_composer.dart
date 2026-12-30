@@ -328,7 +328,8 @@ class TileMapComposer {
         const ui.Color(0xFFFFFFFF),
         ui.BlendMode.srcIn,
       );
-    final haloR = size * 0.06;
+    // 0.9pt（按 20pt 基准折算）细白边，与主地图 / 截图导出链路一致。
+    final haloR = size * (0.9 / 20.0);
     for (final v in visits) {
       // 天地图 _w 为 CGCS2000/WGS84；境内足迹在腾讯地图记录为 GCJ-02，先反算回来。
       final wgs = v.isOverseas ? LatLng(v.lat, v.lng) : gcj02ToWgs84(v.lat, v.lng);

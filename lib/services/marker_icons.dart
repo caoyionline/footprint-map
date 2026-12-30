@@ -13,8 +13,8 @@ class MarkerIcons {
   static final Map<String, ui.Image> _sourceCache = {};
   static final Map<String, BitmapDescriptor> _labeledCache = {};
 
-  ///主地图上分类水滴的尺寸（逻辑点）：28pt → 22pt，外圈另加白边。
-  static const double mapSize = 22;
+  ///主地图上分类水滴的尺寸（逻辑点）：22pt → 20pt，与导出图标一致，外圈另加细白边。
+  static const double mapSize = 20;
 
   ///合成标记位图的像素倍率，保证高清屏上中文与图标清晰。
   static const double _scale = 3.0;
@@ -37,14 +37,12 @@ class MarkerIcons {
   ///新选点的临时标记沿用默认图标，与已保存足迹区分。
   static BitmapDescriptor get picked => BitmapDescriptor.defaultMarker;
 
-  ///主地图常驻标记：22pt 带白边水滴 + 图标上方的白色圆角文本框。
-  /// - 单次到访：「地点名称 / 日期」，不显示次数
-  /// - 多次到访：「地点名称 · N次」+ 全部日期逐行倒序
+  ///主地图常驻标记：20pt 细白边水滴 + 图标上方的半透明圆角文本框。
+  /// 文本框只显示「地点名称」+ 全部日期逐行倒序，不显示到访次数。
   static Future<BitmapDescriptor> labeled(Visit visit) async {
     final dates = visit.visitDates;
-    final title = _ellipsis(visit.title, dates.length > 1 ? 8 : 10);
-    final titleLine = dates.length > 1 ? '$title · ${dates.length}次' : title;
-    final cacheKey = 'v3|${visit.category}|$titleLine|${dates.join(',')}';
+    final titleLine = _ellipsis(visit.title, 10);
+    final cacheKey = 'v4|${visit.category}|$titleLine|${dates.join(',')}';
     final cached = _labeledCache[cacheKey];
     if (cached != null) return cached;
 
@@ -158,8 +156,8 @@ class MarkerIcons {
       ui.Paint()..filterQuality = ui.FilterQuality.high,
     );
 
-    // 文本框（背景 + 描边 + 文字）整体 30% 不透明度，水滴图标保持不透明。
-    // saveLayer 的层 Paint 以 0x4D（30%）乘算整层 alpha，避免逐个元素手算出错。
+    // 文本框（背景 + 描边 + 文字）整体 70% 不透明度，水滴图标保持不透明。
+    // saveLayer 的层 Paint 以 0xB3（70%）乘算整层 alpha，避免逐个元素手算出错。
     canvas.saveLayer(
       ui.Rect.fromLTWH(
         (boxLeft - 2) * _scale,
@@ -167,7 +165,7 @@ class MarkerIcons {
         (boxW + 4) * _scale,
         (boxH + 4) * _scale,
       ),
-      ui.Paint()..color = const ui.Color(0x4DFFFFFF),
+      ui.Paint()..color = const ui.Color(0xB3FFFFFF),
     );
     canvas.drawRRect(
       ui.RRect.fromRectAndRadius(

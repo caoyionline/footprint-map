@@ -37,7 +37,11 @@ Future<void> main() async {
   await TencentMapInitializer.setAgreePrivacy(true);
   await TencentMapInitializer.start();
   await LocationService.instance.load();
-  await PhotoStore().init();
+  try {
+    await PhotoStore().init();
+  } catch (_) {
+    // 目录暂不可用时退化为按需解析，不阻断启动。
+  }
   runApp(const FootprintApp());
 }
 

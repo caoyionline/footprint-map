@@ -289,7 +289,7 @@ class MapExport {
         (safe.width * 0.88) / probe.width,
         (safe.height * 0.88) / probe.height,
       );
-      zoom = (calibZoom + math.log(ratio) / math.ln2).clamp(3.0, 18.0);
+      zoom = (calibZoom + math.log(ratio) / math.ln2).clamp(3.0, 18.0).toDouble();
     }
     for (var i = 0; i < 4; i++) {
       await controller.moveCamera(
@@ -305,7 +305,8 @@ class MapExport {
       );
       final delta = math.log(ratio) / math.ln2;
       if (delta.abs() < 0.08) break;
-      final next = (zoom + delta.clamp(-3.0, 3.0)).clamp(3.0, 18.0);
+      final next =
+          (zoom + delta.clamp(-3.0, 3.0)).clamp(3.0, 18.0).toDouble();
       if ((next - zoom).abs() < 0.02) break;
       zoom = next;
     }

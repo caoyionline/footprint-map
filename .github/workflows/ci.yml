@@ -112,11 +112,13 @@ jobs:
           max_attempts=2
           while [ "$attempt" -le "$max_attempts" ]; do
             echo "::group::flutter build attempt $attempt"
+            # 注意：GitHub Actions 默认 shell 是 bash -e，flutter build 返回非 0 会直接终止
+            # 整个 step，导致后面的 tail / rc / 自动重试全部不执行。必须用 || rc=$? 接管。
+            rc=0
             flutter build ios --release --no-codesign \
               --dart-define=TMAP_KEY="$TMAP_KEY" \
-              --dart-define=TD_MAP_KEY="$TD_MAP_KEY" > /tmp/flutter_build.log 2>&1
-            rc=$?
-            tail -n 60 /tmp/flutter_build.log
+              --dart-define=TD_MAP_KEY="$TD_MAP_KEY" > /tmp/flutter_build.log 2>&1 || rc=$?
+            tail -n 80 /tmp/flutter_build.log
             echo "::endgroup::"
             echo "flutter build exit code: $rc (attempt $attempt)"
             if [ "$rc" -eq 0 ]; then

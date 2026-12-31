@@ -11,12 +11,26 @@ jobs:
   build:
     # 单一新机型池，避免多 job 同时排队加剧拥堵；iOS 真机 App 在 Intel Mac 上交叉编译产物一致。
     runs-on: macos-15-intel
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
 
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
+
+      # 复用 pub / CocoaPods / Xcode DerivedData 缓存，缩短编译窗口、
+      # 降低公共 macOS runner 中途被回收导致构建失败的概率。
+      - name: Cache build dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.pub-cache
+            ~/Library/Caches/CocoaPods
+            ~/Library/Developer/Xcode/DerivedData
+          key: macos15intel-fp-${{ hashFiles('pubspec.yaml', 'ios/Podfile') }}
+          restore-keys: |
+            macos15intel-fp-
 
       # 仓库里只有 Dart 源码 + 手写配置，缺 iOS 原生壳（Runner.xcodeproj / AppDelegate 等）。
       # 在临时目录生成一份干净的原生壳，再把 ios/ 整体替换，最后恢复我们手写的
@@ -68,9 +82,8 @@ jobs:
           # 清除可能残留的锁文件与缓存，避免旧锁导致依赖解析冲突
           cd ios
           rm -rf Pods Podfile.lock
-          # --repo-update 刷新 spec 源，覆盖 "specs repository is too out-of-date" 类失败；
-          # --verbose 让下次若再失败时日志带完整堆栈，便于精确定位
-          pod install --repo-update --verbose
+          # --repo-update 刷新 spec 源，覆盖 "specs repository is too out-of-date" 类失败
+          pod install --repo-update
 
       # flutter build ipa --no-codesign 只产出 .xcarchive 并跳过 IPA，
       # 因此改用 build ios --no-codesign 得到 Runner.app，再手工打包未签名 IPA。
@@ -88,29 +101,42 @@ jobs:
             exit 1
           fi
 
-      # Flutter 的 "Building a deployable iOS app requires a selected Development Team"
-      # 是误导性通用提示：Dart 编译错误、脚本权限等底层问题都会被包装成这句话。
-      # 用 --verbose 留全量日志并 grep 出真实错误；严格按退出码判定成败，
-      # 避免编译失败时仍打出只有 bundle 资源的空壳 IPA。
+      # 日志只写 /tmp/flutter_build.log，避免 --verbose 的 3.8MB 环境变量刷屏拖慢 runner；
+      # 失败时精确打印真实错误。无编译错误但异常中断时自动重试一次，抵御 runner 瞬时回收。
       - name: Build unsigned app
         env:
           TMAP_KEY: ${{ secrets.TMAP_KEY }}
           TD_MAP_KEY: ${{ secrets.TD_MAP_KEY }}
         run: |
-          set +e
-          flutter build ios --release --no-codesign --verbose \
-            --dart-define=TMAP_KEY="$TMAP_KEY" \
-            --dart-define=TD_MAP_KEY="$TD_MAP_KEY" 2>&1 | tee /tmp/flutter_build.log
-          rc=${PIPESTATUS[0]}
-          set -e
-          echo "flutter build exit code: $rc"
-          if [ "$rc" -ne 0 ]; then
-            echo "----- 真实错误（若有）-----"
-            grep -E "error:|Error:|Permission denied|PhaseScriptExecution|Failed to build|fatal error|Target .* failed" \
-              /tmp/flutter_build.log | sort -u | head -40 || true
-            echo "::error::flutter build 失败，见上方真实错误"
+          attempt=1
+          max_attempts=2
+          while [ "$attempt" -le "$max_attempts" ]; do
+            echo "::group::flutter build attempt $attempt"
+            flutter build ios --release --no-codesign \
+              --dart-define=TMAP_KEY="$TMAP_KEY" \
+              --dart-define=TD_MAP_KEY="$TD_MAP_KEY" > /tmp/flutter_build.log 2>&1
+            rc=$?
+            tail -n 60 /tmp/flutter_build.log
+            echo "::endgroup::"
+            echo "flutter build exit code: $rc (attempt $attempt)"
+            if [ "$rc" -eq 0 ]; then
+              exit 0
+            fi
+            if grep -Eq "error:|fatal error:|Failed to build|PhaseScriptExecution.*FAILED|Permission denied" /tmp/flutter_build.log; then
+              echo "----- 真实错误 -----"
+              grep -E "error:|fatal error:|Failed to build|PhaseScriptExecution.*FAILED|Permission denied" \
+                /tmp/flutter_build.log | sort -u | head -40
+              echo "::error::flutter build 编译失败，见上方真实错误"
+              exit 1
+            fi
+            if [ "$attempt" -lt "$max_attempts" ]; then
+              echo "::warning::第 $attempt 次构建无编译错误但异常中断，疑似 runner 故障，自动重试一次"
+              attempt=$((attempt + 1))
+              continue
+            fi
+            echo "::error::flutter build 连续 $max_attempts 次异常中断（无编译错误，疑似 runner 故障）"
             exit 1
-          fi
+          done
 
       - name: Package unsigned IPA
         id: package

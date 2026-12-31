@@ -86,6 +86,7 @@ class VisitDb {
           !_sameList(normalized, visit.photos)) {
         visit = visit.copyWith(photos: normalized);
         await db.update(
+          'visits',
           {'photos': normalized.join(',')},
           where: 'id = ?',
           whereArgs: [visit.id],
